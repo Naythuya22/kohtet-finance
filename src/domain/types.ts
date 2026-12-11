@@ -39,3 +39,11 @@ export interface Recurring {
   categoryId: number; walletId: number; unit: Unit; dayOfMonth: number;
   note: string | null; active: boolean; createdAt: number;
 }
+export interface Goal {
+  id: number; ownerId: string; name: string; target: number;
+  deadline: string | null; note: string | null; archived: boolean; createdAt: number;
+}
+export interface GoalContribution {
+  id: number; ownerId: string; goalId: number; amount: number;
+  date: string; note: string | null; createdAt: number;
+}

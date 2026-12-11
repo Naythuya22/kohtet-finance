@@ -5,26 +5,27 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import * as DocumentPicker from 'expo-document-picker';
-import { File } from 'expo-file-system';
+import { File, Paths } from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
 import Constants from 'expo-constants';
-import Svg, { Circle } from 'react-native-svg';
+import Svg, { Circle, Polyline } from 'react-native-svg';
 import {
-  addCategory, addDebt, addDebtPayment, addRecurring, addTransaction, addWallet,
-  archiveCategory, archiveDebt, archiveWallet, deleteRecurring,
+  addCategory, addDebt, addDebtPayment, addGoal, addGoalContribution, addRecurring, addTransaction, addWallet,
+  archiveCategory, archiveDebt, archiveGoal, archiveWallet, deleteRecurring,
   getMeta, listCategories, listDebtPayments, listDebts, listRecurring, listSourceRefs,
-  listTransactions, listWallets, setCategoryBudget, setMeta, setRecurringActive,
+  listGoalContributions, listGoals, listTransactions, listWallets, setCategoryBudget, setMeta, setRecurringActive,
   softDeleteTransaction, undoDeleteTransaction,
 } from './src/data/db';
 import {
-  budgetRows, compareCategories, dailyTotals, debtRemaining, debtTotals, dueRecurring,
+  budgetRows, buildCsv, compareCategories, dailyTotals, debtRemaining, debtTotals, dueRecurring, goalProgress,
   debtDirectionForCategory, findDuplicate, monthSummary, monthlySeries,
-  planEntryDebtPayment, shiftMonth, todayYangon, unitProfits,
+  monthInsight, netWorth, netWorthSeries, planEntryDebtPayment, shiftMonth, todayYangon, unitProfits,
   validateTx, walletBalance, weaknesses,
 } from './src/domain/finance';
 import { formatKyat, lakhLabel, parseAmount } from './src/domain/money';
 import {
   DEFAULT_OWNER_ID, type Category, type Debt, type DebtDirection, type DebtPayment,
-  type Recurring, type Transaction, type TxType, type Unit, type UnitFilter, type Wallet,
+  type Goal, type GoalContribution, type Recurring, type Transaction, type TxType, type Unit, type UnitFilter, type Wallet,
 } from './src/domain/types';
 import { hasPin, setPin, tryBiometric, verifyPin } from './src/services/auth';
 import { exportBackupFile, importBackupJson, maybeDailySnapshot } from './src/services/backup';
@@ -66,10 +67,11 @@ const LIGHT: Theme = { dark: false, bg: '#F4F7F4', card: '#FFFFFF', border: '#DC
   donutExpense: ['#1E8A57', '#C94F42', '#5E7A9A', '#B89B5E', '#A87A82', '#6E8471', '#B0713F', '#6668A8', '#3E8A80', '#A8893F'] };
 
 type Tab = 'home' | 'list' | 'add' | 'report' | 'settings';
-type Overlay = 'debts' | 'budget' | 'recurring' | null;
+type Overlay = 'debts' | 'budget' | 'recurring' | 'networth' | 'goals' | null;
 interface Ctx {
   th: Theme; wallets: Wallet[]; cats: Category[]; txs: Transaction[];
   debts: Debt[]; payments: DebtPayment[]; recurring: Recurring[];
+  goals: Goal[]; contributions: GoalContribution[];
   openScreen: (o: Overlay) => void;
   month: string; setMonth: (m: string) => void; unit: UnitFilter;
   setUnit: (u: UnitFilter) => void; reload: () => Promise<void>;
@@ -87,6 +89,8 @@ export default function App() {
   const [debts, setDebts] = useState<Debt[]>([]);
   const [payments, setPayments] = useState<DebtPayment[]>([]);
   const [recurring, setRecurring] = useState<Recurring[]>([]);
+  const [goals, setGoals] = useState<Goal[]>([]);
+  const [contributions, setContributions] = useState<GoalContribution[]>([]);
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [setupDone, setSetupDone] = useState<boolean | null>(null);
   const [openings, setOpenings] = useState<string[]>(DEFAULT_WALLETS.map(() => '0'));
@@ -100,9 +104,11 @@ export default function App() {
   const s = useMemo(() => makeStyles(th), [th]);
 
   const reload = useCallback(async () => {
-    const [w, c, t, d, pay, rec] = await Promise.all([listWallets(), listCategories(),
-      listTransactions(), listDebts(), listDebtPayments(), listRecurring()]);
+    const [w, c, t, d, pay, rec, g, gc] = await Promise.all([listWallets(), listCategories(),
+      listTransactions(), listDebts(), listDebtPayments(), listRecurring(),
+      listGoals(), listGoalContributions()]);
     setWallets(w); setCats(c); setTxs(t); setDebts(d); setPayments(pay); setRecurring(rec);
+    setGoals(g); setContributions(gc);
   }, []);
 
   useEffect(() => { (async () => {
@@ -207,7 +213,7 @@ export default function App() {
     </ScrollView>);
   }
 
-  const ctx: Ctx = { th, wallets, cats, txs, debts, payments, recurring,
+  const ctx: Ctx = { th, wallets, cats, txs, debts, payments, recurring, goals, contributions,
     openScreen: setOverlay, month, setMonth, unit, setUnit, reload,
     goList: (catId) => { setListCat(catId); setTab('list'); } };
   const tabs: { key: Tab; label: string; icon: string }[] = [
@@ -221,6 +227,8 @@ export default function App() {
       {overlay === 'debts' ? <DebtsScreen ctx={ctx} s={s} />
       : overlay === 'budget' ? <BudgetScreen ctx={ctx} s={s} />
       : overlay === 'recurring' ? <RecurringScreen ctx={ctx} s={s} />
+      : overlay === 'networth' ? <NetWorthScreen ctx={ctx} s={s} />
+      : overlay === 'goals' ? <GoalsScreen ctx={ctx} s={s} />
       : (<>
       {tab === 'home' && <Home ctx={ctx} s={s} />}
       {tab === 'list' && <ListScreen ctx={ctx} s={s} catFilter={listCat}
@@ -337,6 +345,28 @@ function Home({ ctx, s }: { ctx: Ctx; s: Styles }) {
         <Text style={[s.rowText, { flex: 1 }]}>{w.name}</Text>
         <Text style={s.rowText}>{formatKyat(walletBalance(w, txs))}</Text>
       </View>))}
+    {(() => { const nw = netWorth(wallets, ctx.debts, ctx.payments, txs);
+      const active = ctx.goals.filter((g) => !g.archived);
+      return (<>
+      <Pressable style={s.card} onPress={() => ctx.openScreen('networth')}>
+        <Text style={s.h2}>အသားတင် ပိုင်ဆိုင်မှု</Text>
+        <Text style={[s.bigNum2, { color: nw.total >= 0 ? th.green2 : th.red }]}>
+          {formatKyat(nw.total)} ကျပ်</Text>
+        <Text style={s.dim}>အိတ် {formatKyat(nw.walletsTotal)} + ရစရာ {formatKyat(nw.receivable)}
+          {' '}− ပေးစရာ {formatKyat(nw.payable)} · နှိပ်ပြီး ဇယား ကြည့်ရန်</Text>
+      </Pressable>
+      <Pressable style={s.card} onPress={() => ctx.openScreen('goals')}>
+        <Text style={s.h2}>စုငွေ ပန်းတိုင်</Text>
+        {active.length === 0
+          ? <Text style={s.dim}>မရှိသေးပါ — နှိပ်ပြီး ထည့်ရန်</Text>
+          : active.slice(0, 3).map((g) => { const pr = goalProgress(g, ctx.contributions);
+            return (<View key={g.id} style={{ gap: 4 }}>
+              <Text style={s.rowText}>{g.name} — {formatKyat(pr.saved)} / {formatKyat(g.target)} ({pr.pct}%)</Text>
+              <View style={s.barTrack}><View style={[s.barFill,
+                { width: `${pr.pct}%`, backgroundColor: th.green }]} /></View>
+            </View>); })}
+        <Text style={s.dim}>နှိပ်ပြီး စီမံရန်</Text>
+      </Pressable></>); })()}
   </ScrollView>);
 }
 
@@ -670,6 +700,29 @@ function Report({ ctx, s }: { ctx: Ctx; s: Styles }) {
       </View>
       <Text style={s.dim}>အနီ ရင့်လေ အဲဒီနေ့ ထွက်ငွေ များလေ။</Text>
     </View>)}
+    {(() => { const ins = monthInsight(txs, month, todayYangon(), unit);
+      return (<View style={s.card}>
+        <Text style={s.h2}>လအကျဉ်း</Text>
+        <Text style={s.rowText}>ကျန် <Text style={{ fontWeight: '700',
+          color: ins.net >= 0 ? th.green2 : th.red }}>
+          {ins.net >= 0 ? '+' : ''}{formatKyat(ins.net)} ကျပ်</Text></Text>
+        <Text style={s.rowText}>အများဆုံး သုံးတာ: {catName(ins.topExpenseCategoryId)}
+          {' '}({formatKyat(ins.topExpenseTotal)})</Text>
+        <Text style={s.rowText}>နေ့တိုင်း ပျမ်းမျှ ထွက်ငွေ: {formatKyat(ins.dailyAvgExpense)} ကျပ်</Text>
+        <Text style={s.rowText}>လကုန် ခန့်မှန်း ထွက်ငွေ: {formatKyat(ins.projectedExpense)} ကျပ်
+          {' '}· ကျန် <Text style={{ color: ins.projectedNet >= 0 ? th.green2 : th.red }}>
+          {ins.projectedNet >= 0 ? '+' : ''}{formatKyat(ins.projectedNet)}</Text></Text>
+      </View>); })()}
+    <Pressable style={s.btn} onPress={async () => {
+      try {
+        const rows = txs.filter((x) => x.date.startsWith(month) &&
+          (unit === 'all' || (x.unit ?? 'personal') === unit));
+        const file = new File(Paths.cache, `kohtet-finance-${month}.csv`);
+        if (file.exists) file.delete();
+        file.create(); file.write(buildCsv(rows, ctx.wallets, cats));
+        if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(file.uri);
+      } catch { Alert.alert('CSV ထုတ်လို့ မရပါ'); }
+    }}><Text style={s.btnText}>CSV ထုတ်မည် ({monthLabel(month)})</Text></Pressable>
   </ScrollView>);
 }
 
@@ -1086,6 +1139,125 @@ function RecurringScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
       placeholder="မှတ်ချက်" placeholderTextColor={th.muted} />
     {!!msg && <Text style={s.rowText}>{msg}</Text>}
     <Pressable style={s.btn} onPress={add}><Text style={s.btnText}>ထည့်မည်</Text></Pressable>
+  </ScrollView>);
+}
+
+
+function NetWorthScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
+  const { th, wallets, debts, payments, txs, month } = ctx;
+  const nw = netWorth(wallets, debts, payments, txs);
+  const series = netWorthSeries(wallets, debts, payments, txs, month, 6);
+  const vals = series.map((x) => x.total);
+  const min = Math.min(...vals); const max = Math.max(...vals);
+  const W = 320; const H = 140; const pad = 14;
+  const pts = series.map((x, i) => {
+    const px = pad + (i * (W - pad * 2)) / Math.max(1, series.length - 1);
+    const py = max === min ? H / 2 : H - pad - ((x.total - min) / (max - min)) * (H - pad * 2);
+    return { ...x, px, py };
+  });
+  const change = vals[vals.length - 1] - vals[0];
+  return (<ScrollView contentContainerStyle={s.pad}>
+    <ScreenHead ctx={ctx} s={s} title="အသားတင် ပိုင်ဆိုင်မှု" />
+    <View style={s.card}>
+      <Text style={s.dim}>လက်ရှိ</Text>
+      <Text style={[s.bigNum, { color: nw.total >= 0 ? th.green2 : th.red }]}>
+        {formatKyat(nw.total)} ကျပ်</Text>
+      <Text style={s.dim}>၆ လ အတွင်း {change >= 0 ? '+' : ''}{formatKyat(change)} ကျပ်</Text>
+    </View>
+    <View style={[s.card, { alignItems: 'center' }]}>
+      <Svg width={W} height={H}>
+        <Polyline points={pts.map((q) => `${q.px},${q.py}`).join(' ')}
+          fill="none" stroke={th.green} strokeWidth={3} />
+        {pts.map((q) => (<Circle key={q.month} cx={q.px} cy={q.py} r={4} fill={th.green2} />))}
+      </Svg>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', width: W }}>
+        {series.map((x) => (<Text key={x.month} style={s.dim}>{Number(x.month.slice(5, 7))}လ</Text>))}
+      </View>
+    </View>
+    {series.slice().reverse().map((x) => (
+      <View key={x.month} style={s.listCard}>
+        <Text style={[s.rowText, { flex: 1 }]}>{monthLabel(x.month)} လကုန်</Text>
+        <Text style={[s.rowText, { color: x.total >= 0 ? th.green2 : th.red, fontWeight: '700' }]}>
+          {formatKyat(x.total)}</Text>
+      </View>))}
+    <View style={s.card}>
+      <Text style={s.h2}>အသေးစိတ်</Text>
+      <Text style={s.rowText}>အိတ် စုစုပေါင်း: {formatKyat(nw.walletsTotal)}</Text>
+      <Text style={s.rowText}>ရစရာ: +{formatKyat(nw.receivable)}</Text>
+      <Text style={s.rowText}>ပေးစရာ: −{formatKyat(nw.payable)}</Text>
+    </View>
+  </ScrollView>);
+}
+
+function GoalsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
+  const { th, goals, contributions, reload } = ctx;
+  const [name, setName] = useState('');
+  const [targetText, setTargetText] = useState('');
+  const [deadline, setDeadline] = useState('');
+  const [note, setNote] = useState('');
+  const [addFor, setAddFor] = useState<number | null>(null);
+  const [addText, setAddText] = useState('');
+  const [msg, setMsg] = useState('');
+  const today = todayYangon();
+  async function add() {
+    const target = parseAmount(targetText);
+    if (!name.trim() || target === null || target <= 0) { setMsg('နာမည်နဲ့ ပန်းတိုင် ပမာဏ စစ်ပါ'); return; }
+    if (deadline && !/^\d{4}-\d{2}-\d{2}$/.test(deadline)) { setMsg('ရက်စွဲ YYYY-MM-DD ပုံစံ ရိုက်ပါ'); return; }
+    await addGoal({ ownerId: DEFAULT_OWNER_ID, name: name.trim(), target,
+      deadline: deadline || null, note: note || null, archived: false });
+    setName(''); setTargetText(''); setDeadline(''); setNote(''); setMsg('ပန်းတိုင် ထည့်ပြီး');
+    await reload();
+  }
+  async function contribute(g: Goal) {
+    const amt = parseAmount(addText);
+    if (amt === null || amt <= 0) { setMsg('ပမာဏ စစ်ပါ'); return; }
+    await addGoalContribution({ ownerId: DEFAULT_OWNER_ID, goalId: g.id, amount: amt,
+      date: today, note: null });
+    setAddFor(null); setAddText(''); setMsg('စုငွေ မှတ်ပြီး');
+    await reload();
+  }
+  const active = goals.filter((g) => !g.archived);
+  return (<ScrollView contentContainerStyle={s.pad}>
+    <ScreenHead ctx={ctx} s={s} title="စုငွေ ပန်းတိုင်" />
+    {active.length === 0 && <Text style={s.dim}>မရှိသေးပါ</Text>}
+    {active.map((g) => { const pr = goalProgress(g, contributions);
+      const log = contributions.filter((c) => c.goalId === g.id).slice(-3).reverse();
+      return (<View key={g.id} style={s.listCardCol}>
+        <View style={s.listCardInner}>
+          <Text style={[s.h2, { flex: 1 }]}>{g.name}</Text>
+          <Text style={{ color: pr.done ? th.green2 : th.text, fontWeight: '800' }}>
+            {pr.done ? 'ပြည့်ပြီ ✓' : `${pr.pct}%`}</Text>
+        </View>
+        <View style={s.barTrack}><View style={[s.barFill,
+          { width: `${pr.pct}%`, backgroundColor: th.green }]} /></View>
+        <Text style={s.dim}>စုပြီး {formatKyat(pr.saved)} / ပန်းတိုင် {formatKyat(g.target)}
+          {pr.done ? '' : ` · ${formatKyat(pr.remaining)} ကျန်`}
+          {g.deadline ? ` · နောက်ဆုံးရက် ${g.deadline}` : ''}{g.note ? ` · ${g.note}` : ''}</Text>
+        {log.map((c) => (<Text key={c.id} style={s.dim}>{c.date} · +{formatKyat(c.amount)}</Text>))}
+        {addFor !== g.id
+          ? <Pressable style={s.btn} onPress={() => { setAddFor(g.id); setAddText(''); }}>
+              <Text style={s.btnText}>စုငွေ ထည့်မည်</Text></Pressable>
+          : (<View style={{ gap: 8 }}>
+              <TextInput style={s.input} value={addText} onChangeText={setAddText}
+                keyboardType="numeric" placeholder="ပမာဏ" placeholderTextColor={th.muted} />
+              <Pressable style={s.btn} onPress={() => contribute(g)}>
+                <Text style={s.btnText}>မှတ်မည်</Text></Pressable>
+            </View>)}
+        <Pressable onLongPress={async () => { await archiveGoal(g.id); await reload(); }}>
+          <Text style={s.dim}>ကြာကြာနှိပ်ရင် ပိတ်မည်</Text></Pressable>
+      </View>); })}
+    <Text style={s.h}>ပန်းတိုင် အသစ်</Text>
+    <TextInput style={s.input} value={name} onChangeText={setName}
+      placeholder="ပန်းတိုင် နာမည် (ဥပမာ ကား အသစ်)" placeholderTextColor={th.muted} />
+    <TextInput style={s.input} value={targetText} onChangeText={setTargetText}
+      keyboardType="numeric" placeholder="ပန်းတိုင် ပမာဏ" placeholderTextColor={th.muted} />
+    <TextInput style={s.input} value={deadline} onChangeText={setDeadline}
+      placeholder="နောက်ဆုံးရက် YYYY-MM-DD (မရှိရင် ဗလာ)" placeholderTextColor={th.muted} />
+    <TextInput style={s.input} value={note} onChangeText={setNote}
+      placeholder="မှတ်ချက်" placeholderTextColor={th.muted} />
+    {!!msg && <Text style={s.rowText}>{msg}</Text>}
+    <Pressable style={s.btn} onPress={add}><Text style={s.btnText}>ထည့်မည်</Text></Pressable>
+    <Text style={s.dim}>မှတ်ချက်: စုငွေ မှတ်တာက မှတ်တမ်းသက်သက်ပါ၊ အိတ်ငွေ မပြောင်းပါ။</Text>
   </ScrollView>);
 }
 

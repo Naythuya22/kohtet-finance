@@ -1,4 +1,4 @@
-import type { Category, Debt, DebtDirection, DebtPayment, Recurring, Transaction, TxType, Unit, UnitFilter, Wallet } from './types';
+import type { Category, Debt, DebtDirection, DebtPayment, Goal, GoalContribution, Recurring, Transaction, TxType, Unit, UnitFilter, Wallet } from './types';
 
 const live = (t: Transaction) => t.deletedAt === null;
 
@@ -206,4 +206,75 @@ export function planEntryDebtPayment(categoryName: string | null | undefined, ty
   if (!Number.isSafeInteger(amount) || amount <= 0) return 'amount';
   if (amount > debtRemaining(debt, payments, txs)) return 'debt-over-remaining';
   return { debtId: debt.id, amount };
+}
+/** Net worth = all non-archived wallet balances + receivable - payable. */
+export function netWorth(wallets: Wallet[], debts: Debt[], payments: DebtPayment[],
+  txs: Transaction[]): { walletsTotal: number; receivable: number; payable: number; total: number } {
+  const walletsTotal = wallets.filter((w) => !w.archived)
+    .reduce((s, w) => s + walletBalance(w, txs), 0);
+  const { receivable, payable } = debtTotals(debts, payments, txs);
+  return { walletsTotal, receivable, payable, total: walletsTotal + receivable - payable };
+}
+function monthEnd(month: string): string {
+  const [y, m] = month.split('-').map(Number);
+  return `${month}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`;
+}
+/** Net worth as of each month-end (tx/debt/payment business dates). */
+export function netWorthSeries(wallets: Wallet[], debts: Debt[], payments: DebtPayment[],
+  txs: Transaction[], endMonth: string, count = 6): { month: string; total: number }[] {
+  const deleted = new Set(txs.filter((t) => t.deletedAt !== null).map((t) => t.id));
+  return Array.from({ length: count }, (_, i) => {
+    const month = shiftMonth(endMonth, i - count + 1);
+    const end = monthEnd(month);
+    const past = txs.filter((t) => t.date <= end);
+    const walletsTotal = wallets.filter((w) => !w.archived)
+      .reduce((s, w) => s + walletBalance(w, past), 0);
+    let receivable = 0, payable = 0;
+    for (const d of debts) {
+      if (d.archived || d.openedDate > end) continue;
+      const paid = payments.filter((p) => p.debtId === d.id && p.date <= end &&
+        !(p.transactionId !== null && deleted.has(p.transactionId)))
+        .reduce((s, p) => s + p.amount, 0);
+      const rem = Math.max(0, d.principal - paid);
+      if (d.direction === 'owe_me') receivable += rem; else payable += rem;
+    }
+    return { month, total: walletsTotal + receivable - payable };
+  });
+}
+export function goalProgress(goal: Goal, contributions: GoalContribution[]):
+  { saved: number; remaining: number; pct: number; done: boolean } {
+  const saved = contributions.filter((c) => c.goalId === goal.id)
+    .reduce((s, c) => s + c.amount, 0);
+  const pct = goal.target > 0 ? Math.min(100, Math.round((saved / goal.target) * 100)) : 0;
+  return { saved, remaining: Math.max(0, goal.target - saved), pct, done: saved >= goal.target };
+}
+export interface MonthInsight { net: number; income: number; expense: number;
+  topExpenseCategoryId: number | null; topExpenseTotal: number;
+  dailyAvgExpense: number; projectedExpense: number; projectedNet: number }
+/** Daily average over elapsed days; projection scales expense to full month. */
+export function monthInsight(txs: Transaction[], month: string, today: string,
+  unit: UnitFilter = 'all'): MonthInsight {
+  const s = monthSummary(txs, month, unit);
+  const top = s.byCategory.find((r) => r.kind === 'expense');
+  const daysInMonth = Number(monthEnd(month).slice(8, 10));
+  const elapsed = month < today.slice(0, 7) ? daysInMonth
+    : month > today.slice(0, 7) ? 0 : Number(today.slice(8, 10));
+  const dailyAvgExpense = elapsed > 0 ? Math.round(s.expense / elapsed) : 0;
+  const projectedExpense = elapsed > 0 ? Math.round((s.expense / elapsed) * daysInMonth) : 0;
+  return { net: s.net, income: s.income, expense: s.expense,
+    topExpenseCategoryId: top?.categoryId ?? null, topExpenseTotal: top?.total ?? 0,
+    dailyAvgExpense, projectedExpense, projectedNet: s.income - projectedExpense };
+}
+const csvCell = (v: string | number | null | undefined) =>
+  `"${String(v ?? '').replace(/"/g, '""')}"`;
+/** CSV with BOM so Excel shows Burmese correctly. Live rows, oldest first. */
+export function buildCsv(txs: Transaction[], wallets: Wallet[], cats: Category[]): string {
+  const wName = (id: number | null) => wallets.find((w) => w.id === id)?.name ?? '';
+  const cName = (id: number | null) => cats.find((c) => c.id === id)?.name ?? '';
+  const head = ['date', 'type', 'unit', 'wallet', 'to_wallet', 'category', 'amount', 'fee', 'payee', 'note'];
+  const rows = txs.filter(live).slice()
+    .sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id)
+    .map((t) => [t.date, t.type, t.unit, wName(t.walletId), wName(t.toWalletId),
+      cName(t.categoryId), t.amount, t.fee, t.payee, t.note].map(csvCell).join(','));
+  return '\ufeff' + [head.map(csvCell).join(','), ...rows].join('\r\n') + '\r\n';
 }

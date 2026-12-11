@@ -1,12 +1,13 @@
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { exportAll, replaceAll, getMeta, setMeta, SCHEMA_VERSION } from '../data/db';
-import type { Category, Debt, DebtPayment, Recurring, Transaction, Wallet } from '../domain/types';
+import type { Category, Debt, DebtPayment, Goal, GoalContribution, Recurring, Transaction, Wallet } from '../domain/types';
 
 export interface BackupPayload {
   app: 'kohtet-finance'; schemaVersion: number; exportedAt: string;
   wallets: Wallet[]; categories: Category[]; transactions: Transaction[];
   debts: Debt[]; debtPayments: DebtPayment[]; recurring: Recurring[];
+  goals: Goal[]; goalContributions: GoalContribution[];
 }
 export function buildBackup(data: Omit<BackupPayload, 'app' | 'schemaVersion' | 'exportedAt'>): BackupPayload {
   return { app: 'kohtet-finance', schemaVersion: SCHEMA_VERSION,
@@ -25,6 +26,8 @@ export function parseBackup(json: string): BackupPayload | null {
     if (!Array.isArray(p.debts)) p.debts = [];
     if (!Array.isArray(p.debtPayments)) p.debtPayments = [];
     if (!Array.isArray(p.recurring)) p.recurring = [];
+    if (!Array.isArray(p.goals)) p.goals = [];
+    if (!Array.isArray(p.goalContributions)) p.goalContributions = [];
     for (const d of p.debts) if (!d.unit) d.unit = 'personal';
     return p;
   } catch { return null; }

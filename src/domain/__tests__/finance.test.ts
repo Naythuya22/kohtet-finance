@@ -1,5 +1,5 @@
-import { walletBalance, monthSummary, validateTx, findDuplicate, unitProfits, compareCategories, weaknesses, prevMonth, monthlySeries, dailyTotals, debtRemaining, debtTotals, debtDirectionForCategory, planEntryDebtPayment, budgetRows, dueRecurring, recurringRef } from '../finance';
-import type { Category, Debt, DebtPayment, Recurring, Transaction, Wallet } from '../types';
+import { walletBalance, monthSummary, validateTx, findDuplicate, unitProfits, compareCategories, weaknesses, prevMonth, monthlySeries, dailyTotals, debtRemaining, debtTotals, debtDirectionForCategory, planEntryDebtPayment, budgetRows, dueRecurring, recurringRef, netWorth, netWorthSeries, goalProgress, monthInsight, buildCsv } from '../finance';
+import type { Category, Debt, DebtPayment, Goal, GoalContribution, Recurring, Transaction, Wallet } from '../types';
 const wallet = (id: number, opening = 0): Wallet => ({ id, ownerId: 'o', name: `w${id}`,
   type: 'cash', currency: 'MMK', openingBalance: opening, openingDate: '2026-12-01',
   archived: false, sort: 0, createdAt: 0 });
@@ -161,5 +161,42 @@ describe('dueRecurring', () => {
   it('clamps day 31 to month end', () => {
     const due = dueRecurring([rec({ dayOfMonth: 31 })], new Set(), '2026-02-28');
     expect(due[0].date).toBe('2026-02-28');
+  });
+});
+
+describe('stage3', () => {
+  it('netWorth = wallets + receivable - payable', () => {
+    const r = netWorth([wallet(1, 2000000)], [debt({ principal: 500000 }),
+      debt({ id: 2, direction: 'owe_me', principal: 350000 })], [], []);
+    expect(r).toEqual({ walletsTotal: 2000000, receivable: 350000, payable: 500000, total: 1850000 });
+  });
+  it('netWorthSeries respects month-end dates', () => {
+    const s = netWorthSeries([wallet(1, 100000)], [], [],
+      [tx({ type: 'income', amount: 50000, date: '2026-11-15' }),
+       tx({ amount: 20000, date: '2026-12-02' })], '2026-12', 2);
+    expect(s).toEqual([{ month: '2026-11', total: 150000 }, { month: '2026-12', total: 130000 }]);
+  });
+  it('goalProgress', () => {
+    const g: Goal = { id: 1, ownerId: 'o', name: 'car', target: 10000000,
+      deadline: null, note: null, archived: false, createdAt: 0 };
+    const c = (amount: number, goalId = 1): GoalContribution => ({ id: amount, ownerId: 'o',
+      goalId, amount, date: '2026-12-11', note: null, createdAt: 0 });
+    expect(goalProgress(g, [c(3200000), c(999, 2)])).toEqual(
+      { saved: 3200000, remaining: 6800000, pct: 32, done: false });
+    expect(goalProgress(g, [c(12000000)]).pct).toBe(100);
+  });
+  it('monthInsight projection', () => {
+    const r = monthInsight([tx({ type: 'income', amount: 310000, date: '2026-12-01' }),
+      tx({ amount: 110000, date: '2026-12-05' })], '2026-12', '2026-12-11');
+    expect(r.net).toBe(200000); expect(r.dailyAvgExpense).toBe(10000);
+    expect(r.projectedExpense).toBe(310000); expect(r.projectedNet).toBe(0);
+    expect(r.topExpenseTotal).toBe(110000);
+  });
+  it('buildCsv BOM, escaping, deleted excluded', () => {
+    const csv = buildCsv([tx({ note: 'a,"b"' }), tx({ id: 2, deletedAt: 5 })],
+      [wallet(1)], [mkCat({ id: 1, name: 'စားစရိတ်' })]);
+    expect(csv.startsWith('\ufeff"date"')).toBe(true);
+    expect(csv).toContain('"a,""b"""'); expect(csv).toContain('စားစရိတ်');
+    expect(csv.trim().split('\r\n')).toHaveLength(2);
   });
 });

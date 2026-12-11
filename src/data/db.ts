@@ -1,7 +1,7 @@
 import * as SQLite from 'expo-sqlite';
-import { DEFAULT_OWNER_ID, type Category, type Debt, type DebtPayment, type Recurring, type Transaction, type Wallet } from '../domain/types';
+import { DEFAULT_OWNER_ID, type Category, type Debt, type DebtPayment, type Goal, type GoalContribution, type Recurring, type Transaction, type Wallet } from '../domain/types';
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
 export async function getDb(): Promise<SQLite.SQLiteDatabase> {
@@ -60,6 +60,16 @@ async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
       wallet_id INTEGER NOT NULL REFERENCES wallets(id),
       unit TEXT NOT NULL DEFAULT 'personal', day_of_month INTEGER NOT NULL,
       note TEXT, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS goals (
+      id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL DEFAULT '${DEFAULT_OWNER_ID}',
+      name TEXT NOT NULL, target INTEGER NOT NULL CHECK (target > 0),
+      deadline TEXT, note TEXT, archived INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS goal_contributions (
+      id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL DEFAULT '${DEFAULT_OWNER_ID}',
+      goal_id INTEGER NOT NULL REFERENCES goals(id),
+      amount INTEGER NOT NULL CHECK (amount > 0), date TEXT NOT NULL, note TEXT,
+      created_at INTEGER NOT NULL);
   `);
   // v2: business unit + category budget (existing v0.1.0 installs)
   const txCols = await db.getAllAsync<Row>('PRAGMA table_info(transactions)');
@@ -154,18 +164,19 @@ export async function setMeta(key: string, value: string): Promise<void> {
 }
 export interface ExportData { wallets: Wallet[]; categories: Category[];
   transactions: Transaction[]; debts: Debt[]; debtPayments: DebtPayment[];
-  recurring: Recurring[] }
+  recurring: Recurring[]; goals: Goal[]; goalContributions: GoalContribution[] }
 export async function exportAll(): Promise<ExportData> {
   const db = await getDb();
   const txs = (await db.getAllAsync<Row>('SELECT * FROM transactions ORDER BY id')).map(toTx);
   return { wallets: await listWallets(), categories: await listCategories(),
     transactions: txs, debts: await listDebts(),
-    debtPayments: await listDebtPayments(), recurring: await listRecurring() };
+    debtPayments: await listDebtPayments(), recurring: await listRecurring(),
+    goals: await listGoals(), goalContributions: await listGoalContributions() };
 }
 export async function replaceAll(data: Partial<ExportData> & Pick<ExportData,'wallets'|'categories'|'transactions'>): Promise<void> {
   const db = await getDb();
   await db.withTransactionAsync(async () => {
-    await db.execAsync('DELETE FROM debt_payments; DELETE FROM debts; DELETE FROM recurring; DELETE FROM transactions; DELETE FROM categories; DELETE FROM wallets;');
+    await db.execAsync('DELETE FROM goal_contributions; DELETE FROM goals; DELETE FROM debt_payments; DELETE FROM debts; DELETE FROM recurring; DELETE FROM transactions; DELETE FROM categories; DELETE FROM wallets;');
     for (const w of data.wallets) await db.runAsync(
       'INSERT INTO wallets(id,owner_id,name,type,currency,opening_balance,opening_date,archived,sort,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
       w.id, w.ownerId, w.name, w.type, w.currency, w.openingBalance, w.openingDate, w.archived ? 1 : 0, w.sort, w.createdAt);
@@ -190,6 +201,14 @@ export async function replaceAll(data: Partial<ExportData> & Pick<ExportData,'wa
        VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
       r.id, r.ownerId, r.type, r.amount, r.categoryId, r.walletId, r.unit ?? 'personal',
       r.dayOfMonth, r.note, r.active ? 1 : 0, r.createdAt);
+    for (const g of data.goals ?? []) await db.runAsync(
+      `INSERT INTO goals(id,owner_id,name,target,deadline,note,archived,created_at)
+       VALUES(?,?,?,?,?,?,?,?)`,
+      g.id, g.ownerId, g.name, g.target, g.deadline, g.note, g.archived ? 1 : 0, g.createdAt);
+    for (const c of data.goalContributions ?? []) await db.runAsync(
+      `INSERT INTO goal_contributions(id,owner_id,goal_id,amount,date,note,created_at)
+       VALUES(?,?,?,?,?,?,?)`,
+      c.id, c.ownerId, c.goalId, c.amount, c.date, c.note, c.createdAt);
   });
 }
 
@@ -268,4 +287,36 @@ export async function listSourceRefs(): Promise<Set<string>> {
 export async function setCategoryBudget(id: number, budget: number): Promise<void> {
   const db = await getDb();
   await db.runAsync('UPDATE categories SET budget=? WHERE id=?', budget, id);
+}
+
+const toGoal = (r: Row): Goal => ({ id: r.id as number, ownerId: r.owner_id as string,
+  name: r.name as string, target: r.target as number, deadline: r.deadline as string | null,
+  note: r.note as string | null, archived: !!r.archived, createdAt: r.created_at as number });
+const toGoalContribution = (r: Row): GoalContribution => ({ id: r.id as number,
+  ownerId: r.owner_id as string, goalId: r.goal_id as number, amount: r.amount as number,
+  date: r.date as string, note: r.note as string | null, createdAt: r.created_at as number });
+export async function listGoals(): Promise<Goal[]> {
+  const db = await getDb();
+  return (await db.getAllAsync<Row>('SELECT * FROM goals ORDER BY archived,id DESC')).map(toGoal);
+}
+export async function listGoalContributions(): Promise<GoalContribution[]> {
+  const db = await getDb();
+  return (await db.getAllAsync<Row>('SELECT * FROM goal_contributions ORDER BY date,id')).map(toGoalContribution);
+}
+export async function addGoal(g: Omit<Goal, 'id' | 'createdAt'>): Promise<number> {
+  const db = await getDb();
+  const r = await db.runAsync(
+    'INSERT INTO goals(owner_id,name,target,deadline,note,archived,created_at) VALUES(?,?,?,?,?,?,?)',
+    g.ownerId, g.name, g.target, g.deadline, g.note, g.archived ? 1 : 0, Date.now());
+  return r.lastInsertRowId;
+}
+export async function archiveGoal(id: number): Promise<void> {
+  const db = await getDb(); await db.runAsync('UPDATE goals SET archived=1 WHERE id=?', id);
+}
+export async function addGoalContribution(c: Omit<GoalContribution, 'id' | 'createdAt'>): Promise<number> {
+  const db = await getDb();
+  const r = await db.runAsync(
+    'INSERT INTO goal_contributions(owner_id,goal_id,amount,date,note,created_at) VALUES(?,?,?,?,?,?)',
+    c.ownerId, c.goalId, c.amount, c.date, c.note, Date.now());
+  return r.lastInsertRowId;
 }
