@@ -1,5 +1,5 @@
-import { parseInboxJson, resolveInboxEntry } from '../inbox';
-import type { Category, Wallet } from '../types';
+import { parseDeleteJson, parseInboxJson, resolveDeleteRequest, resolveInboxEntry } from '../inbox';
+import type { Category, Transaction, Wallet } from '../types';
 
 const wallets: Wallet[] = [{ id: 1, ownerId: 'o', name: 'လက်ငွေ', type: 'cash',
   currency: 'MMK', openingBalance: 0, openingDate: '2026-12-01', archived: false,
@@ -60,4 +60,23 @@ test('unknown wallet/category and kind mismatch fail resolve', () => {
   expect(mk({ wallet: 'မရှိအိတ်' })).toBe(false);
   expect(mk({ category: 'မရှိအမျိုး' })).toBe(false);
   expect(mk({ category: 'ဆိုင်ဝင်ငွေ' })).toBe(false); // income cat, expense entry
+});
+
+const mkTx = (p: Partial<Transaction>): Transaction => ({ id: 9, ownerId: 'o',
+  type: 'expense', amount: 30000, walletId: 1, toWalletId: null, categoryId: 5,
+  fee: 0, unit: 'personal', date: '2026-12-11', note: null, payee: null,
+  photo: null, source: 'nyi', sourceRef: 'nyi:x', createdAt: 0, updatedAt: 0,
+  deletedAt: null, ...p });
+test('delete request: only ညီ own live entry, amount must match', () => {
+  const goodDel = JSON.stringify({ id: 'd1', kind: 'nyi-delete', version: 1, txId: 9, amount: 30000 });
+  const p = parseDeleteJson(goodDel);
+  expect(p.ok).toBe(true);
+  if (!p.ok) return;
+  expect(resolveDeleteRequest(p.req, [mkTx({})]).ok).toBe(true);
+  expect(resolveDeleteRequest(p.req, [mkTx({ source: 'manual' })]).ok).toBe(false);
+  expect(resolveDeleteRequest(p.req, [mkTx({ amount: 1 })]).ok).toBe(false);
+  expect(resolveDeleteRequest(p.req, [mkTx({ deletedAt: 5 })]).ok).toBe(false);
+  expect(resolveDeleteRequest(p.req, []).ok).toBe(false);
+  expect(parseDeleteJson(JSON.stringify({ id: 'd', kind: 'nyi-entry', txId: 9, amount: 1 })).ok).toBe(false);
+  expect(parseDeleteJson('nope').ok).toBe(false);
 });

@@ -35,7 +35,7 @@ import {
   pickBridgeDirectory, readBridgeInbox, scheduleBridgeAutoExport, setBridgeAuto,
   type InboxFile,
 } from './src/services/bridge';
-import { inboxSourceRef, parseInboxJson, resolveInboxEntry } from './src/domain/inbox';
+import { inboxSourceRef, parseDeleteJson, parseInboxJson, resolveDeleteRequest, resolveInboxEntry } from './src/domain/inbox';
 import { checkForUpdate } from './src/services/updater';
 import { cancelNightlySummary, scheduleNightlySummary } from './src/services/nightly';
 import { downloadAndInstall } from './src/services/updateDownload';
@@ -111,6 +111,7 @@ export default function App() {
   const [pending, setPending] = useState<InboxFile[]>([]);
   const [pendingBusy, setPendingBusy] = useState(false);
   const [nyiNotice, setNyiNotice] = useState(0);
+  const [nyiDeleted, setNyiDeleted] = useState(0);
   const th = dark ? DARK : LIGHT;
   const s = useMemo(() => makeStyles(th), [th]);
 
@@ -181,11 +182,21 @@ export default function App() {
       // v0.4.3: ညီ drafts auto-accept (owner trust decision); source=nyi
       // signature + one-tap delete in list. Invalid files stay for reject.
       (async () => {
-        const [files, refs, ws, cs] = await Promise.all([readBridgeInbox(),
-          listSourceRefs(), listWallets(), listCategories()]);
+        const [files, refs, ws, cs, allTxs] = await Promise.all([readBridgeInbox(),
+          listSourceRefs(), listWallets(), listCategories(), listTransactions()]);
         const bad: InboxFile[] = [];
-        let accepted = 0;
+        let accepted = 0; let deleted = 0;
         for (const f of files) {
+          // v0.4.4 delete request: only ညီ's own entry (signature+amount).
+          const del = parseDeleteJson(f.text);
+          if (del.ok) {
+            const target = resolveDeleteRequest(del.req, allTxs);
+            if (target.ok) {
+              await softDeleteTransaction(target.tx.id);
+              target.tx.deletedAt = Date.now(); deleted++;
+            }
+            await deleteBridgeInboxFile(f.uri); continue;
+          }
           const parsed = parseInboxJson(f.text, todayYangon());
           if (parsed.ok && refs.has(inboxSourceRef(parsed.entry.id))) {
             await deleteBridgeInboxFile(f.uri); continue;
@@ -198,9 +209,10 @@ export default function App() {
             accepted++;
           } else bad.push(f);
         }
-        if (accepted) {
+        if (accepted || deleted) {
           await reload(); scheduleBridgeAutoExport(); scheduleNightlySummary();
-          setNyiNotice(accepted);
+          if (accepted) setNyiNotice(accepted);
+          if (deleted) setNyiDeleted(deleted);
         }
         if (bad.length) setPending(bad);
       })().catch(() => undefined);
@@ -337,6 +349,13 @@ export default function App() {
         <Pressable style={[s.btn, { flex: 1 }]}
           onPress={() => { setNyiNotice(0); setOverlay(null); setTab('list'); }}>
           <Text style={s.btnText}>စာရင်း ကြည့်မည်</Text></Pressable>
+      </View>
+    </View></View>)}
+    {nyiDeleted > 0 && (<View style={s.pendingWrap}><View style={s.card}>
+      <Text style={s.rowText}>ညီ ထည့်ထားတဲ့ စာရင်း {nyiDeleted} ခု ဖျက်ပြီးပြီ</Text>
+      <View style={s.row3}>
+        <Pressable style={[s.btn, { flex: 1 }]} onPress={() => setNyiDeleted(0)}>
+          <Text style={s.btnText}>ရပြီ</Text></Pressable>
       </View>
     </View></View>)}
     <View style={s.tabBar}>

@@ -80,3 +80,35 @@ export function resolveInboxEntry(entry: InboxEntry, wallets: Wallet[],
 }
 
 export const inboxSourceRef = (id: string) => `nyi:${id}`;
+
+/** Delete request (v0.4.4): ညီ asks to delete one of its OWN entries.
+ * { id, kind: "nyi-delete", version: 1, txId, amount }
+ * Finance processes on unlock ONLY when target source==='nyi'
+ * (signature check) and amount matches — manual entries can never
+ * be deleted through the bridge. Soft-delete, so undo stays possible. */
+export interface DeleteRequest { id: string; txId: number; amount: number }
+export type DeleteParse = { ok: true; req: DeleteRequest } | { ok: false; error: string };
+export function parseDeleteJson(text: string): DeleteParse {
+  let raw: unknown;
+  try { raw = JSON.parse(text); } catch { return { ok: false, error: 'JSON ဖတ်မရပါ' }; }
+  if (!raw || typeof raw !== 'object') return { ok: false, error: 'ဖိုင် ပုံစံ မှားနေပါတယ်' };
+  const r = raw as Record<string, unknown>;
+  if (r.kind !== 'nyi-delete') return { ok: false, error: 'ဖျက်ရန် တောင်းဆိုမှု မဟုတ်ပါ' };
+  const id = typeof r.id === 'string' ? r.id.trim() : '';
+  if (!/^[\w-]{1,64}$/.test(id)) return { ok: false, error: 'id မှားနေပါတယ်' };
+  if (typeof r.txId !== 'number' || !Number.isSafeInteger(r.txId) || r.txId <= 0)
+    return { ok: false, error: 'စာရင်း id မှားနေပါတယ်' };
+  if (typeof r.amount !== 'number' || !Number.isSafeInteger(r.amount) ||
+      r.amount <= 0 || r.amount > MAX_AMOUNT)
+    return { ok: false, error: 'ပမာဏ မှားနေပါတယ်' };
+  return { ok: true, req: { id, txId: r.txId, amount: r.amount } };
+}
+/** Signature check: only ညီ's own live entry, amount must match. */
+export function resolveDeleteRequest(req: DeleteRequest, txs: Transaction[]):
+    { ok: true; tx: Transaction } | { ok: false; error: string } {
+  const tx = txs.find((t) => t.id === req.txId && t.deletedAt === null);
+  if (!tx) return { ok: false, error: 'စာရင်း မတွေ့ပါ (ဖျက်ပြီးသား ဖြစ်နိုင်)' };
+  if (tx.source !== 'nyi') return { ok: false, error: 'ညီ ထည့်တာ မဟုတ်လို့ ဖျက်မရပါ' };
+  if (tx.amount !== req.amount) return { ok: false, error: 'ပမာဏ မကိုက်လို့ ဖျက်မရပါ' };
+  return { ok: true, tx };
+}

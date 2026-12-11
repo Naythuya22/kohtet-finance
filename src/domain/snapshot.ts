@@ -1,5 +1,5 @@
 import {
-  debtRemaining, goalProgress, monthSummary, netWorth, shiftMonth, unitProfits, walletBalance,
+  debtRemaining, goalProgress, monthSummary, netWorth, shiftMonth, timeYangon, unitProfits, walletBalance,
 } from './finance';
 import type {
   Category, Debt, DebtPayment, Goal, GoalContribution, Transaction, Wallet,
@@ -78,7 +78,7 @@ export function buildSnapshot(data: SnapshotData, opts: { exportedAt: string; to
       .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id)
       .slice(0, 100)
       .map((t) => ({
-        id: t.id, date: t.date, type: t.type, unit: t.unit,
+        id: t.id, date: t.date, time: timeYangon(t.createdAt), type: t.type, unit: t.unit,
         wallet: walletName(t.walletId), toWallet: walletName(t.toWalletId),
         category: catName(t.categoryId), amount: t.amount, fee: t.fee,
         payee: t.payee, note: t.note, source: t.source,

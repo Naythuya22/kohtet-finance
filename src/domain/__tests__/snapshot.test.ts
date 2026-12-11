@@ -18,7 +18,7 @@ const tx = (p: Partial<Transaction>): Transaction => ({
 function fixture() {
   const txs: Transaction[] = [
     tx({ id: 1, type: 'income', amount: 500000, categoryId: 1, unit: 'shop', date: '2026-12-05' }),
-    tx({ id: 2, amount: 30000, date: '2026-12-06' }),
+    tx({ id: 2, amount: 30000, date: '2026-12-06', source: 'nyi', createdAt: Date.UTC(2026, 11, 6, 9, 47) }),
     tx({ id: 3, type: 'transfer', amount: 100000, walletId: 1, toWalletId: 2, fee: 500, categoryId: null }),
     tx({ id: 4, amount: 9999, date: '2026-11-30' }),
     tx({ id: 5, amount: 7777, date: '2026-10-15' }),
@@ -121,5 +121,12 @@ describe('buildSnapshot (ညီ bridge)', () => {
     expect(s.totals.netWorth).toBe(0);
     expect(s.months).toHaveLength(3);
     expect(s.recentTransactions).toEqual([]);
+  });
+});
+
+describe('recent time + source (v0.4.4)', () => {
+  it('carries HH:MM Yangon and source signature', () => {
+    const r = buildSnapshot(fixture(), opts).recentTransactions.find((t) => t.id === 2);
+    expect(r).toMatchObject({ time: '16:17', source: 'nyi' });
   });
 });
