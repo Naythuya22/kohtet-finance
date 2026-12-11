@@ -1,7 +1,7 @@
 import * as SQLite from 'expo-sqlite';
-import { DEFAULT_OWNER_ID, type Category, type Transaction, type Wallet } from '../domain/types';
+import { DEFAULT_OWNER_ID, type Category, type Debt, type DebtPayment, type Recurring, type Transaction, type Wallet } from '../domain/types';
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
 export async function getDb(): Promise<SQLite.SQLiteDatabase> {
@@ -53,6 +53,13 @@ async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
       id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL DEFAULT '${DEFAULT_OWNER_ID}',
       debt_id INTEGER NOT NULL REFERENCES debts(id), transaction_id INTEGER,
       amount INTEGER NOT NULL, date TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS recurring (
+      id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL DEFAULT '${DEFAULT_OWNER_ID}',
+      type TEXT NOT NULL, amount INTEGER NOT NULL CHECK (amount > 0),
+      category_id INTEGER NOT NULL REFERENCES categories(id),
+      wallet_id INTEGER NOT NULL REFERENCES wallets(id),
+      unit TEXT NOT NULL DEFAULT 'personal', day_of_month INTEGER NOT NULL,
+      note TEXT, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
   `);
   // v2: business unit + category budget (existing v0.1.0 installs)
   const txCols = await db.getAllAsync<Row>('PRAGMA table_info(transactions)');
@@ -61,6 +68,9 @@ async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
   const catCols = await db.getAllAsync<Row>('PRAGMA table_info(categories)');
   if (!catCols.some((c) => c.name === 'budget'))
     await db.execAsync('ALTER TABLE categories ADD COLUMN budget INTEGER NOT NULL DEFAULT 0');
+  const debtCols = await db.getAllAsync<Row>('PRAGMA table_info(debts)');
+  if (!debtCols.some((c) => c.name === 'unit'))
+    await db.execAsync("ALTER TABLE debts ADD COLUMN unit TEXT NOT NULL DEFAULT 'personal'");
   await db.runAsync("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(SCHEMA_VERSION));
 }
 
@@ -142,15 +152,20 @@ export async function setMeta(key: string, value: string): Promise<void> {
   const db = await getDb();
   await db.runAsync('INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, value);
 }
-export async function exportAll(): Promise<{ wallets: Wallet[]; categories: Category[]; transactions: Transaction[] }> {
+export interface ExportData { wallets: Wallet[]; categories: Category[];
+  transactions: Transaction[]; debts: Debt[]; debtPayments: DebtPayment[];
+  recurring: Recurring[] }
+export async function exportAll(): Promise<ExportData> {
   const db = await getDb();
   const txs = (await db.getAllAsync<Row>('SELECT * FROM transactions ORDER BY id')).map(toTx);
-  return { wallets: await listWallets(), categories: await listCategories(), transactions: txs };
+  return { wallets: await listWallets(), categories: await listCategories(),
+    transactions: txs, debts: await listDebts(),
+    debtPayments: await listDebtPayments(), recurring: await listRecurring() };
 }
-export async function replaceAll(data: { wallets: Wallet[]; categories: Category[]; transactions: Transaction[] }): Promise<void> {
+export async function replaceAll(data: Partial<ExportData> & Pick<ExportData,'wallets'|'categories'|'transactions'>): Promise<void> {
   const db = await getDb();
   await db.withTransactionAsync(async () => {
-    await db.execAsync('DELETE FROM transactions; DELETE FROM categories; DELETE FROM wallets;');
+    await db.execAsync('DELETE FROM debt_payments; DELETE FROM debts; DELETE FROM recurring; DELETE FROM transactions; DELETE FROM categories; DELETE FROM wallets;');
     for (const w of data.wallets) await db.runAsync(
       'INSERT INTO wallets(id,owner_id,name,type,currency,opening_balance,opening_date,archived,sort,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
       w.id, w.ownerId, w.name, w.type, w.currency, w.openingBalance, w.openingDate, w.archived ? 1 : 0, w.sort, w.createdAt);
@@ -162,7 +177,92 @@ export async function replaceAll(data: { wallets: Wallet[]; categories: Category
        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       t.id, t.ownerId, t.type, t.amount, t.walletId, t.toWalletId, t.categoryId, t.fee, t.unit ?? 'personal', t.date,
       t.note, t.payee, t.photo, t.source, t.sourceRef, t.createdAt, t.updatedAt, t.deletedAt);
+    for (const d of data.debts ?? []) await db.runAsync(
+      `INSERT INTO debts(id,owner_id,person,direction,principal,interest_rate_bp,opened_date,due_date,unit,note,archived,created_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+      d.id, d.ownerId, d.person, d.direction, d.principal, d.interestRateBp ?? 0,
+      d.openedDate, d.dueDate, d.unit ?? 'personal', d.note, d.archived ? 1 : 0, d.createdAt);
+    for (const p of data.debtPayments ?? []) await db.runAsync(
+      'INSERT INTO debt_payments(id,owner_id,debt_id,transaction_id,amount,date) VALUES(?,?,?,?,?,?)',
+      p.id, p.ownerId, p.debtId, p.transactionId, p.amount, p.date);
+    for (const r of data.recurring ?? []) await db.runAsync(
+      `INSERT INTO recurring(id,owner_id,type,amount,category_id,wallet_id,unit,day_of_month,note,active,created_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+      r.id, r.ownerId, r.type, r.amount, r.categoryId, r.walletId, r.unit ?? 'personal',
+      r.dayOfMonth, r.note, r.active ? 1 : 0, r.createdAt);
   });
+}
+
+const toDebt = (r: Row): Debt => ({ id: r.id as number, ownerId: r.owner_id as string,
+  person: r.person as string, direction: r.direction as Debt['direction'],
+  principal: r.principal as number, interestRateBp: (r.interest_rate_bp as number) ?? 0,
+  openedDate: r.opened_date as string, dueDate: r.due_date as string | null,
+  unit: ((r.unit as string) ?? 'personal') as Debt['unit'], note: r.note as string | null,
+  archived: !!r.archived, createdAt: r.created_at as number });
+const toDebtPayment = (r: Row): DebtPayment => ({ id: r.id as number,
+  ownerId: r.owner_id as string, debtId: r.debt_id as number,
+  transactionId: r.transaction_id as number | null, amount: r.amount as number,
+  date: r.date as string });
+const toRecurring = (r: Row): Recurring => ({ id: r.id as number,
+  ownerId: r.owner_id as string, type: r.type as Recurring['type'],
+  amount: r.amount as number, categoryId: r.category_id as number,
+  walletId: r.wallet_id as number, unit: ((r.unit as string) ?? 'personal') as Recurring['unit'],
+  dayOfMonth: r.day_of_month as number, note: r.note as string | null,
+  active: !!r.active, createdAt: r.created_at as number });
+
+export async function listDebts(): Promise<Debt[]> {
+  const db = await getDb();
+  return (await db.getAllAsync<Row>('SELECT * FROM debts ORDER BY archived,id DESC')).map(toDebt);
+}
+export async function listDebtPayments(): Promise<DebtPayment[]> {
+  const db = await getDb();
+  return (await db.getAllAsync<Row>('SELECT * FROM debt_payments ORDER BY id')).map(toDebtPayment);
+}
+export async function addDebt(d: Omit<Debt, 'id' | 'createdAt'>): Promise<number> {
+  const db = await getDb();
+  const r = await db.runAsync(
+    `INSERT INTO debts(owner_id,person,direction,principal,interest_rate_bp,opened_date,due_date,unit,note,archived,created_at)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+    d.ownerId, d.person, d.direction, d.principal, d.interestRateBp, d.openedDate,
+    d.dueDate, d.unit ?? 'personal', d.note, d.archived ? 1 : 0, Date.now());
+  return r.lastInsertRowId;
+}
+export async function archiveDebt(id: number): Promise<void> {
+  const db = await getDb(); await db.runAsync('UPDATE debts SET archived=1 WHERE id=?', id);
+}
+export async function addDebtPayment(pay: Omit<DebtPayment, 'id'>): Promise<number> {
+  const db = await getDb();
+  const r = await db.runAsync(
+    'INSERT INTO debt_payments(owner_id,debt_id,transaction_id,amount,date) VALUES(?,?,?,?,?)',
+    pay.ownerId, pay.debtId, pay.transactionId, pay.amount, pay.date);
+  return r.lastInsertRowId;
+}
+export async function listRecurring(): Promise<Recurring[]> {
+  const db = await getDb();
+  return (await db.getAllAsync<Row>('SELECT * FROM recurring ORDER BY id')).map(toRecurring);
+}
+export async function addRecurring(r: Omit<Recurring, 'id' | 'createdAt'>): Promise<number> {
+  const db = await getDb();
+  const res = await db.runAsync(
+    `INSERT INTO recurring(owner_id,type,amount,category_id,wallet_id,unit,day_of_month,note,active,created_at)
+     VALUES(?,?,?,?,?,?,?,?,?,?)`,
+    r.ownerId, r.type, r.amount, r.categoryId, r.walletId, r.unit ?? 'personal',
+    r.dayOfMonth, r.note, r.active ? 1 : 0, Date.now());
+  return res.lastInsertRowId;
+}
+export async function setRecurringActive(id: number, active: boolean): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('UPDATE recurring SET active=? WHERE id=?', active ? 1 : 0, id);
+}
+export async function deleteRecurring(id: number): Promise<void> {
+  const db = await getDb(); await db.runAsync('DELETE FROM recurring WHERE id=?', id);
+}
+/** All source_refs ever used (incl. soft-deleted) — recurring idempotency. */
+export async function listSourceRefs(): Promise<Set<string>> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<Row>(
+    'SELECT source_ref FROM transactions WHERE source_ref IS NOT NULL');
+  return new Set(rows.map((r) => r.source_ref as string));
 }
 
 export async function setCategoryBudget(id: number, budget: number): Promise<void> {

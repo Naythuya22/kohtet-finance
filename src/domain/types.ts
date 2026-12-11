@@ -22,3 +22,20 @@ export interface Transaction {
   createdAt: number; updatedAt: number; deletedAt: number | null;
 }
 export const DEFAULT_OWNER_ID = 'owner-1';
+
+export type DebtDirection = 'owe_me' | 'i_owe';
+export interface Debt {
+  id: number; ownerId: string; person: string; direction: DebtDirection;
+  principal: number; interestRateBp: number; openedDate: string;
+  dueDate: string | null; unit: Unit; note: string | null;
+  archived: boolean; createdAt: number;
+}
+export interface DebtPayment {
+  id: number; ownerId: string; debtId: number; transactionId: number | null;
+  amount: number; date: string;
+}
+export interface Recurring {
+  id: number; ownerId: string; type: 'income' | 'expense'; amount: number;
+  categoryId: number; walletId: number; unit: Unit; dayOfMonth: number;
+  note: string | null; active: boolean; createdAt: number;
+}

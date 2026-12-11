@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Switch,
+  Alert, BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Switch,
   Text, TextInput, View,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
@@ -8,31 +8,34 @@ import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import Constants from 'expo-constants';
 import {
-  addCategory, addTransaction, addWallet, archiveCategory, archiveWallet,
-  getMeta, listCategories, listTransactions, listWallets, setCategoryBudget, setMeta,
+  addCategory, addDebt, addDebtPayment, addRecurring, addTransaction, addWallet,
+  archiveCategory, archiveDebt, archiveWallet, deleteRecurring,
+  getMeta, listCategories, listDebtPayments, listDebts, listRecurring, listSourceRefs,
+  listTransactions, listWallets, setCategoryBudget, setMeta, setRecurringActive,
   softDeleteTransaction, undoDeleteTransaction,
 } from './src/data/db';
 import {
-  compareCategories, dailyTotals, findDuplicate, monthSummary, monthlySeries,
-  shiftMonth, todayYangon, unitProfits, validateTx, walletBalance, weaknesses,
+  budgetRows, compareCategories, dailyTotals, debtRemaining, debtTotals, dueRecurring,
+  findDuplicate, monthSummary, monthlySeries, shiftMonth, todayYangon, unitProfits,
+  validateTx, walletBalance, weaknesses,
 } from './src/domain/finance';
 import { formatKyat, lakhLabel, parseAmount } from './src/domain/money';
 import {
-  DEFAULT_OWNER_ID, type Category, type Transaction, type TxType, type Unit,
-  type UnitFilter, type Wallet,
+  DEFAULT_OWNER_ID, type Category, type Debt, type DebtDirection, type DebtPayment,
+  type Recurring, type Transaction, type TxType, type Unit, type UnitFilter, type Wallet,
 } from './src/domain/types';
 import { hasPin, setPin, tryBiometric, verifyPin } from './src/services/auth';
 import { exportBackupFile, importBackupJson, maybeDailySnapshot } from './src/services/backup';
 import { checkForUpdate } from './src/services/updater';
 import { downloadAndInstall } from './src/services/updateDownload';
 
-const VERSION = Constants.expoConfig?.version ?? '0.2.1';
+const VERSION = Constants.expoConfig?.version ?? '0.3.0';
 const DEFAULT_WALLETS = [
   { name: 'လက်ငွေ', type: 'cash' as const }, { name: 'KPay', type: 'kpay' as const },
   { name: 'Wave', type: 'wave' as const }, { name: 'ဘဏ်', type: 'bank' as const }];
 const DEFAULT_CATS: { name: string; kind: 'income' | 'expense' }[] = [
   { name: 'ဆိုင်ဝင်ငွေ', kind: 'income' }, { name: 'ကုန်ကားငွေ', kind: 'income' },
-  { name: 'အခြားဝင်ငွေ', kind: 'income' },
+  { name: 'အခြားဝင်ငွေ', kind: 'income' }, { name: 'အကြွေးရ', kind: 'income' },
   { name: 'အိမ်သုံး', kind: 'expense' }, { name: 'မနက်ဈေးဖိုး', kind: 'expense' },
   { name: 'စားစရိတ်', kind: 'expense' }, { name: 'ဆီဖိုး/ခရီး', kind: 'expense' },
   { name: 'ဆိုင်ရင်းနှီး', kind: 'expense' }, { name: 'အကြွေးဆပ်', kind: 'expense' },
@@ -56,8 +59,11 @@ const LIGHT: Theme = { dark: false, bg: '#F4F7F4', card: '#FFFFFF', border: '#DC
   donut: ['#1E8A57', '#D95F52', '#6E87A8', '#C9AE72', '#7E8F80', '#A87A82', '#5E7A9A'] };
 
 type Tab = 'home' | 'list' | 'add' | 'report' | 'settings';
+type Overlay = 'debts' | 'budget' | 'recurring' | null;
 interface Ctx {
   th: Theme; wallets: Wallet[]; cats: Category[]; txs: Transaction[];
+  debts: Debt[]; payments: DebtPayment[]; recurring: Recurring[];
+  openScreen: (o: Overlay) => void;
   month: string; setMonth: (m: string) => void; unit: UnitFilter;
   setUnit: (u: UnitFilter) => void; reload: () => Promise<void>;
   goList: (catId: number | null) => void;
@@ -71,6 +77,10 @@ export default function App() {
   const [wallets, setWallets] = useState<Wallet[]>([]);
   const [cats, setCats] = useState<Category[]>([]);
   const [txs, setTxs] = useState<Transaction[]>([]);
+  const [debts, setDebts] = useState<Debt[]>([]);
+  const [payments, setPayments] = useState<DebtPayment[]>([]);
+  const [recurring, setRecurring] = useState<Recurring[]>([]);
+  const [overlay, setOverlay] = useState<Overlay>(null);
   const [setupDone, setSetupDone] = useState<boolean | null>(null);
   const [openings, setOpenings] = useState<string[]>(DEFAULT_WALLETS.map(() => '0'));
   const [msg, setMsg] = useState('');
@@ -83,8 +93,9 @@ export default function App() {
   const s = useMemo(() => makeStyles(th), [th]);
 
   const reload = useCallback(async () => {
-    const [w, c, t] = await Promise.all([listWallets(), listCategories(), listTransactions()]);
-    setWallets(w); setCats(c); setTxs(t);
+    const [w, c, t, d, pay, rec] = await Promise.all([listWallets(), listCategories(),
+      listTransactions(), listDebts(), listDebtPayments(), listRecurring()]);
+    setWallets(w); setCats(c); setTxs(t); setDebts(d); setPayments(pay); setRecurring(rec);
   }, []);
 
   useEffect(() => { (async () => {
@@ -99,11 +110,38 @@ export default function App() {
       if (!c.some((x) => x.name === 'မနက်ဈေးဖိုး')) {
         await addCategory({ ownerId: DEFAULT_OWNER_ID, name: 'မနက်ဈေးဖိုး', kind: 'expense',
           icon: null, color: null, budget: 0, archived: false, sort: c.length });
-        await reload();
       }
+      if (!c.some((x) => x.name === 'အကြွေးရ')) {
+        await addCategory({ ownerId: DEFAULT_OWNER_ID, name: 'အကြွေးရ', kind: 'income',
+          icon: null, color: null, budget: 0, archived: false, sort: c.length + 1 });
+      }
+      // Recurring: generate due entries once per month (idempotent source_ref).
+      const due = dueRecurring(await listRecurring(), await listSourceRefs(), todayYangon());
+      for (const { rec, date, ref } of due) {
+        await addTransaction({ ownerId: DEFAULT_OWNER_ID, type: rec.type, amount: rec.amount,
+          walletId: rec.walletId, toWalletId: null, categoryId: rec.categoryId, fee: 0,
+          unit: rec.unit, date, note: rec.note, payee: null, photo: null,
+          source: 'recurring', sourceRef: ref }).catch(() => undefined);
+      }
+      await reload();
     }
     maybeDailySnapshot(todayYangon()).catch(() => undefined);
   })(); }, [reload]);
+
+  const navRef = useRef({ overlay, tab, locked });
+  navRef.current = { overlay, tab, locked };
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      const nav = navRef.current;
+      if (nav.overlay) { setOverlay(null); return true; }
+      if (!nav.locked && nav.tab !== 'home') { setTab('home'); return true; }
+      Alert.alert('App ပိတ်မလား', '', [
+        { text: 'မပိတ်ပါ' },
+        { text: 'ပိတ်မည်', onPress: () => BackHandler.exitApp() }]);
+      return true;
+    });
+    return () => sub.remove();
+  }, []);
 
   useEffect(() => {
     if (pinExists && locked && bioOn) tryBiometric().then((ok) => { if (ok) setLocked(false); });
@@ -162,7 +200,8 @@ export default function App() {
     </ScrollView>);
   }
 
-  const ctx: Ctx = { th, wallets, cats, txs, month, setMonth, unit, setUnit, reload,
+  const ctx: Ctx = { th, wallets, cats, txs, debts, payments, recurring,
+    openScreen: setOverlay, month, setMonth, unit, setUnit, reload,
     goList: (catId) => { setListCat(catId); setTab('list'); } };
   const tabs: { key: Tab; label: string; icon: string }[] = [
     { key: 'home', label: 'ပင်မ', icon: '⌂' }, { key: 'list', label: 'စာရင်း', icon: '☰' },
@@ -172,6 +211,10 @@ export default function App() {
   return (<View style={[s.flex, { backgroundColor: th.bg }]}>
     <StatusBar style={dark ? 'light' : 'dark'} />
     <View style={s.flex}>
+      {overlay === 'debts' ? <DebtsScreen ctx={ctx} s={s} />
+      : overlay === 'budget' ? <BudgetScreen ctx={ctx} s={s} />
+      : overlay === 'recurring' ? <RecurringScreen ctx={ctx} s={s} />
+      : (<>
       {tab === 'home' && <Home ctx={ctx} s={s} />}
       {tab === 'list' && <ListScreen ctx={ctx} s={s} catFilter={listCat}
         clearCat={() => setListCat(null)} />}
@@ -180,15 +223,16 @@ export default function App() {
       {tab === 'settings' && <Settings ctx={ctx} s={s} dark={dark} bioOn={bioOn}
         setDark={async (d) => { setDark(d); await setMeta('theme', d ? 'dark' : 'light'); }}
         setBio={async (b) => { setBioOn(b); await setMeta('biometric', b ? '1' : '0'); }} />}
+      </>)}
     </View>
     <View style={s.tabBar}>
       {tabs.map((t) => t.key === 'add' ? (
-        <Pressable key={t.key} style={s.fabWrap} onPress={() => setTab('add')}>
+        <Pressable key={t.key} style={s.fabWrap} onPress={() => { setOverlay(null); setTab('add'); }}>
           <View style={[s.fab, tab === 'add' && { backgroundColor: th.green2 }]}>
             <Text style={s.fabText}>+</Text></View>
           <Text style={[s.tabLabel, { color: tab === 'add' ? th.green2 : th.muted }]}>{t.label}</Text>
         </Pressable>) : (
-        <Pressable key={t.key} style={s.tabBtn} onPress={() => setTab(t.key)}>
+        <Pressable key={t.key} style={s.tabBtn} onPress={() => { setOverlay(null); setTab(t.key); }}>
           <Text style={[s.tabIcon, { color: tab === t.key ? th.green2 : th.muted }]}>{t.icon}</Text>
           <Text style={[s.tabLabel, { color: tab === t.key ? th.green2 : th.muted }]}>{t.label}</Text>
           {tab === t.key && <View style={s.tabDot} />}
@@ -239,6 +283,24 @@ function Home({ ctx, s }: { ctx: Ctx; s: Styles }) {
         <Text style={[s.miniNum, { color: summary.net >= 0 ? th.green2 : th.red }]}>
           {summary.net >= 0 ? '+' : ''}{formatKyat(summary.net)}</Text></View>
     </View>
+    {(() => { const dt = debtTotals(ctx.debts, ctx.payments, txs);
+      const over = budgetRows(txs, cats, month).filter((r) => r.over).length;
+      return (<>
+      <Pressable style={s.card} onPress={() => ctx.openScreen('debts')}>
+        <Text style={s.h2}>အကြွေး</Text>
+        <View style={s.row3}>
+          <Text style={[s.rowText, { flex: 1 }]}>ရစရာ <Text style={{ color: th.green2, fontWeight: '700' }}>{formatKyat(dt.receivable)}</Text></Text>
+          <Text style={[s.rowText, { flex: 1 }]}>ပေးစရာ <Text style={{ color: th.red, fontWeight: '700' }}>{formatKyat(dt.payable)}</Text></Text>
+        </View>
+        {dt.dueSoon > 0 && <Text style={{ color: th.red }}>ရက်နီး/ကျော် {dt.dueSoon} ခု ရှိတယ်</Text>}
+        <Text style={s.dim}>နှိပ်ပြီး အကြွေး စီမံရန်</Text>
+      </Pressable>
+      <Pressable style={s.card} onPress={() => ctx.openScreen('budget')}>
+        <Text style={s.h2}>ဘတ်ဂျက်</Text>
+        <Text style={[s.rowText, over > 0 && { color: th.red }]}>
+          {over > 0 ? `ဘတ်ဂျက် ကျော်နေတာ ${over} မျိုး ရှိတယ်` : 'ဘတ်ဂျက် အတွင်းမှာ ရှိတယ်'}</Text>
+        <Text style={s.dim}>နှိပ်ပြီး အသေးစိတ် ကြည့်ရန်</Text>
+      </Pressable></>); })()}
     {weak.length > 0 && (<View style={[s.card, { borderColor: th.red }]}>
       <Text style={[s.h, { color: th.red, marginTop: 0 }]}>အားနည်းချက်</Text>
       {weak.slice(0, 3).map((w) => (
@@ -636,6 +698,24 @@ function Settings({ ctx, s, dark, bioOn, setDark, setBio }:
     </View>
     <Text style={s.h}>Data</Text>
     <View style={s.card}>
+      <Pressable style={s.setRow} onPress={() => ctx.openScreen('debts')}>
+        <View style={[s.setIcon, { backgroundColor: th.red }]}>
+          <Text style={{ color: '#fff', fontWeight: '700' }}>ကြွေး</Text></View>
+        <View style={{ flex: 1 }}><Text style={s.rowText}>အကြွေး</Text>
+          <Text style={s.dim}>ရစရာ / ပေးစရာ</Text></View>
+        <Text style={s.dim}>›</Text></Pressable>
+      <Pressable style={s.setRow} onPress={() => ctx.openScreen('budget')}>
+        <View style={[s.setIcon, { backgroundColor: '#C9AE72' }]}>
+          <Text style={{ color: '#fff', fontWeight: '700' }}>%</Text></View>
+        <View style={{ flex: 1 }}><Text style={s.rowText}>ဘတ်ဂျက်</Text>
+          <Text style={s.dim}>အမျိုးအစား အလိုက် တိုးတက်မှု</Text></View>
+        <Text style={s.dim}>›</Text></Pressable>
+      <Pressable style={s.setRow} onPress={() => ctx.openScreen('recurring')}>
+        <View style={[s.setIcon, { backgroundColor: '#6E87A8' }]}>
+          <Text style={{ color: '#fff', fontWeight: '700' }}>↻</Text></View>
+        <View style={{ flex: 1 }}><Text style={s.rowText}>လစဉ် ပုံမှန်</Text>
+          <Text style={s.dim}>အလိုလို ထည့်ပေးမည့် စာရင်း</Text></View>
+        <Text style={s.dim}>›</Text></Pressable>
       <Row icon="☁" color={th.green} label="Backup" sub="ဖိုင် ထုတ် / ပြန်သွင်း" k="backup" />
       {open === 'backup' && (<View style={s.subPanel}>
         <Pressable style={s.btn} onPress={() => exportBackupFile().catch(() => setMsg('မအောင်မြင်ပါ'))}>
@@ -710,6 +790,248 @@ function Settings({ ctx, s, dark, bioOn, setDark, setBio }:
     {!!msg && <Text style={s.rowText}>{msg}</Text>}
   </ScrollView>);
 }
+
+function ScreenHead({ ctx, s, title }: { ctx: Ctx; s: Styles; title: string }) {
+  return (<View style={s.dayHead}>
+    <Pressable onPress={() => ctx.openScreen(null)}><Text style={s.arrowText}>‹ ပြန်</Text></Pressable>
+    <Text style={s.title}>{title}</Text><View style={{ width: 52 }} /></View>);
+}
+
+function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
+  const { th, debts, payments, txs, cats, wallets, reload } = ctx;
+  const [dir, setDir] = useState<DebtDirection>('i_owe');
+  const [person, setPerson] = useState('');
+  const [amountText, setAmountText] = useState('');
+  const [due, setDue] = useState('');
+  const [unit, setUnit] = useState<Unit>('personal');
+  const [note, setNote] = useState('');
+  const [payFor, setPayFor] = useState<number | null>(null);
+  const [payText, setPayText] = useState('');
+  const [walletId, setWalletId] = useState<number | null>(null);
+  const [msg, setMsg] = useState('');
+  const today = todayYangon();
+  const soon = new Date(Date.parse(today) + 7 * 86400000).toISOString().slice(0, 10);
+  const totals = debtTotals(debts, payments, txs);
+  const activeWallets = wallets.filter((w) => !w.archived);
+  async function add() {
+    const amt = parseAmount(amountText);
+    if (!person.trim() || amt === null || amt <= 0) { setMsg('နာမည်နဲ့ ပမာဏ စစ်ပါ'); return; }
+    if (due && !/^\d{4}-\d{2}-\d{2}$/.test(due)) { setMsg('ရက်စွဲ YYYY-MM-DD ပုံစံ ရိုက်ပါ'); return; }
+    await addDebt({ ownerId: DEFAULT_OWNER_ID, person: person.trim(), direction: dir,
+      principal: amt, interestRateBp: 0, openedDate: today, dueDate: due || null,
+      unit, note: note || null, archived: false });
+    setPerson(''); setAmountText(''); setDue(''); setNote(''); setMsg('အကြွေး ထည့်ပြီး');
+    await reload();
+  }
+  async function pay(d: Debt, full: boolean) {
+    const rem = debtRemaining(d, payments, txs);
+    const amt = full ? rem : parseAmount(payText);
+    if (amt === null || amt <= 0 || amt > rem) { setMsg('ဆပ်ပမာဏ စစ်ပါ (ကျန်ငွေထက် မကျော်ရ)'); return; }
+    const catName = d.direction === 'i_owe' ? 'အကြွေးဆပ်' : 'အကြွေးရ';
+    const cat = cats.find((c) => c.name === catName && !c.archived);
+    if (!cat) { setMsg(`အမျိုးအစား ${catName} မရှိပါ`); return; }
+    const txId = await addTransaction({ ownerId: DEFAULT_OWNER_ID,
+      type: d.direction === 'i_owe' ? 'expense' : 'income', amount: amt,
+      walletId: walletId ?? activeWallets[0]?.id ?? 0, toWalletId: null,
+      categoryId: cat.id, fee: 0, unit: d.unit, date: today,
+      note: `${d.person} အကြွေး`, payee: d.person, photo: null,
+      source: 'debt', sourceRef: null });
+    await addDebtPayment({ ownerId: DEFAULT_OWNER_ID, debtId: d.id,
+      transactionId: txId, amount: amt, date: today });
+    setPayFor(null); setPayText(''); setMsg('ဆပ်ပြီး စာရင်း ထည့်ပြီး');
+    await reload();
+  }
+  const list = debts.filter((d) => !d.archived && d.direction === dir);
+  return (<ScrollView contentContainerStyle={s.pad}>
+    <ScreenHead ctx={ctx} s={s} title="အကြွေး" />
+    <View style={s.row3}>
+      <View style={[s.miniCard, { flex: 1 }]}><Text style={s.dim}>ရစရာ စုစုပေါင်း</Text>
+        <Text style={[s.miniNum, { color: th.green2 }]}>{formatKyat(totals.receivable)}</Text></View>
+      <View style={[s.miniCard, { flex: 1 }]}><Text style={s.dim}>ပေးစရာ စုစုပေါင်း</Text>
+        <Text style={[s.miniNum, { color: th.red }]}>{formatKyat(totals.payable)}</Text></View>
+    </View>
+    <View style={s.segRow}>
+      {([['i_owe', 'ပေးစရာ'], ['owe_me', 'ရစရာ']] as [DebtDirection, string][]).map(([d, label]) => (
+        <Pressable key={d} style={[s.seg, dir === d && s.segActive]} onPress={() => setDir(d)}>
+          <Text style={[s.segText, dir === d && s.segTextActive]}>{label}</Text></Pressable>))}
+    </View>
+    {list.length === 0 && <Text style={s.dim}>မရှိသေးပါ</Text>}
+    {list.map((d) => {
+      const rem = debtRemaining(d, payments, txs);
+      const dueSoon = rem > 0 && d.dueDate !== null && d.dueDate <= soon;
+      return (<View key={d.id} style={[s.listCardCol, dueSoon && { borderColor: th.red }]}>
+        <View style={s.listCardInner}>
+          <View style={[s.dot, { backgroundColor: rem > 0 ? (d.direction === 'i_owe' ? th.red : th.green) : th.muted }]} />
+          <View style={{ flex: 1 }}>
+            <Text style={s.rowText}>{d.person} · {UNIT_LABEL[d.unit]}</Text>
+            <Text style={s.dim}>စုစုပေါင်း {formatKyat(d.principal)}
+              {d.dueDate ? ` · ဆပ်ရမည့်ရက် ${d.dueDate}` : ''}{d.note ? ` · ${d.note}` : ''}</Text>
+          </View>
+          <Text style={[s.rowText, { fontWeight: '700',
+            color: rem > 0 ? th.text : th.green2 }]}>
+            {rem > 0 ? `ကျန် ${formatKyat(rem)}` : 'ပြီးပြီ ✓'}</Text>
+        </View>
+        {dueSoon && <Text style={{ color: th.red }}>
+          {d.dueDate !== null && d.dueDate < today ? 'ရက်ကျော်နေပြီ' : 'ဆပ်ရမည့်ရက် နီးပြီ'}</Text>}
+        {rem > 0 && payFor !== d.id && (
+          <Pressable style={s.btn} onPress={() => { setPayFor(d.id); setPayText(''); }}>
+            <Text style={s.btnText}>{d.direction === 'i_owe' ? 'ဆပ်မည်' : 'ရပြီ မှတ်မည်'}</Text></Pressable>)}
+        {rem > 0 && payFor === d.id && (<View style={{ gap: 8 }}>
+          <Text style={s.label}>အိတ်</Text>
+          <View style={s.chipRow}>{activeWallets.map((w) => {
+            const active = (walletId ?? activeWallets[0]?.id) === w.id;
+            return (<Pressable key={w.id} style={[s.chip, active && s.chipActive]}
+              onPress={() => setWalletId(w.id)}>
+              <Text style={[s.chipText, active && s.chipTextActive]}>{w.name}</Text></Pressable>); })}
+          </View>
+          <TextInput style={s.input} value={payText} onChangeText={setPayText}
+            keyboardType="numeric" placeholder="တစ်စိတ်တစ်ပိုင်း ပမာဏ"
+            placeholderTextColor={th.muted} />
+          <View style={s.row3}>
+            <Pressable style={[s.btn, { flex: 1 }]} onPress={() => pay(d, false)}>
+              <Text style={s.btnText}>ဒီပမာဏ ဆပ်မည်</Text></Pressable>
+            <Pressable style={[s.btn, { flex: 1, backgroundColor: th.green2 }]}
+              onPress={() => pay(d, true)}>
+              <Text style={s.btnText}>အကုန် ဆပ်မည်</Text></Pressable>
+          </View>
+        </View>)}
+        <Pressable onLongPress={async () => { await archiveDebt(d.id); await reload(); }}>
+          <Text style={s.dim}>ကြာကြာနှိပ်ရင် ပိတ်မည်</Text></Pressable>
+      </View>);
+    })}
+    <Text style={s.h}>အကြွေး အသစ် ထည့်ရန်</Text>
+    <TextInput style={s.input} value={person} onChangeText={setPerson}
+      placeholder="လူနာမည်" placeholderTextColor={th.muted} />
+    <TextInput style={s.input} value={amountText} onChangeText={setAmountText}
+      keyboardType="numeric" placeholder="ပမာဏ" placeholderTextColor={th.muted} />
+    <TextInput style={s.input} value={due} onChangeText={setDue}
+      placeholder="ဆပ်ရမည့်ရက် YYYY-MM-DD (မရှိရင် ဗလာ)" placeholderTextColor={th.muted} />
+    <View style={s.chipRow}>
+      {(['shop', 'car', 'personal'] as Unit[]).map((u) => (
+        <Pressable key={u} style={[s.chip, unit === u && s.chipActive]} onPress={() => setUnit(u)}>
+          <Text style={[s.chipText, unit === u && s.chipTextActive]}>{UNIT_LABEL[u]}</Text></Pressable>))}
+    </View>
+    <TextInput style={s.input} value={note} onChangeText={setNote}
+      placeholder="မှတ်ချက်" placeholderTextColor={th.muted} />
+    {!!msg && <Text style={s.rowText}>{msg}</Text>}
+    <Pressable style={s.btn} onPress={add}><Text style={s.btnText}>ထည့်မည်</Text></Pressable>
+    <Text style={s.dim}>မှတ်ချက်: အကြွေး စမှတ်ချိန်မှာ အိတ်ငွေ မပြောင်းပါ။ ဆပ်ချိန်မှ စာရင်း ဝင်ပါမယ်။</Text>
+  </ScrollView>);
+}
+
+function BudgetScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
+  const { th, txs, cats, month } = ctx;
+  const rows = budgetRows(txs, cats, month);
+  const catName = (id: number) => cats.find((c) => c.id === id)?.name ?? '—';
+  return (<ScrollView contentContainerStyle={s.pad}>
+    <ScreenHead ctx={ctx} s={s} title="ဘတ်ဂျက်" />
+    <MonthSwitch ctx={ctx} s={s} />
+    {rows.length === 0 && <Text style={s.dim}>
+      ဘတ်ဂျက် သတ်မှတ်ထားတာ မရှိသေးပါ။ ဆက်တင် → အမျိုးအစားများ မှာ သတ်မှတ်ပါ။</Text>}
+    {rows.map((r) => (
+      <View key={r.categoryId} style={[s.listCardCol, r.over && { borderColor: th.red }]}>
+        <View style={s.listCardInner}>
+          <Text style={[s.rowText, { flex: 1 }]}>{catName(r.categoryId)}</Text>
+          <Text style={[s.rowText, { color: r.over ? th.red : th.green2, fontWeight: '700' }]}>
+            {r.pct}%</Text>
+        </View>
+        <View style={s.barTrack}>
+          <View style={[s.barFill, { width: `${Math.min(100, r.pct)}%`,
+            backgroundColor: r.over ? th.red : th.green }]} />
+        </View>
+        <Text style={[s.dim, r.over && { color: th.red }]}>
+          သုံးပြီး {formatKyat(r.spent)} / ဘတ်ဂျက် {formatKyat(r.budget)}
+          {r.over ? ` — ${formatKyat(r.spent - r.budget)} ကျော်နေပြီ` :
+            ` — ${formatKyat(r.budget - r.spent)} ကျန်တယ်`}</Text>
+      </View>))}
+  </ScrollView>);
+}
+
+function RecurringScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
+  const { th, recurring, cats, wallets, reload } = ctx;
+  const [type, setType] = useState<'income' | 'expense'>('expense');
+  const [amountText, setAmountText] = useState('');
+  const [dayText, setDayText] = useState('1');
+  const [categoryId, setCategoryId] = useState<number | null>(null);
+  const [walletId, setWalletId] = useState<number | null>(null);
+  const [unit, setUnit] = useState<Unit>('personal');
+  const [note, setNote] = useState('');
+  const [msg, setMsg] = useState('');
+  const activeWallets = wallets.filter((w) => !w.archived);
+  const activeCats = cats.filter((c) => !c.archived && c.kind === type);
+  const catName = (id: number) => cats.find((c) => c.id === id)?.name ?? '—';
+  const walletName = (id: number) => wallets.find((w) => w.id === id)?.name ?? '';
+  async function add() {
+    const amt = parseAmount(amountText);
+    const day = Number(dayText);
+    if (amt === null || amt <= 0 || !categoryId ||
+        !Number.isInteger(day) || day < 1 || day > 31) {
+      setMsg('ပမာဏ/အမျိုးအစား/ရက် (၁–၃၁) စစ်ပါ'); return;
+    }
+    await addRecurring({ ownerId: DEFAULT_OWNER_ID, type, amount: amt, categoryId,
+      walletId: walletId ?? activeWallets[0]?.id ?? 0, unit, dayOfMonth: day,
+      note: note || null, active: true });
+    setAmountText(''); setNote(''); setMsg('လစဉ် ပုံမှန် ထည့်ပြီး');
+    await reload();
+  }
+  return (<ScrollView contentContainerStyle={s.pad}>
+    <ScreenHead ctx={ctx} s={s} title="လစဉ် ပုံမှန်" />
+    <Text style={s.dim}>လတိုင်း သတ်မှတ်ရက် ရောက်ရင် app ဖွင့်ချိန်မှာ စာရင်း အလိုလို ဝင်မယ် (တစ်လ တစ်ခါပဲ)။</Text>
+    {recurring.length === 0 && <Text style={s.dim}>မရှိသေးပါ</Text>}
+    {recurring.map((r) => (
+      <View key={r.id} style={s.listCardCol}>
+        <View style={s.listCardInner}>
+          <View style={[s.dot, { backgroundColor: r.type === 'income' ? th.green : th.red }]} />
+          <View style={{ flex: 1 }}>
+            <Text style={s.rowText}>{catName(r.categoryId)} · {formatKyat(r.amount)}</Text>
+            <Text style={s.dim}>လတိုင်း {r.dayOfMonth} ရက် · {walletName(r.walletId)} · {UNIT_LABEL[r.unit]}
+              {r.note ? ` · ${r.note}` : ''}</Text>
+          </View>
+          <Switch value={r.active} trackColor={{ true: th.green }}
+            onValueChange={async (v) => { await setRecurringActive(r.id, v); await reload(); }} />
+        </View>
+        <Pressable onLongPress={() => Alert.alert('ဖျက်မလား', '', [
+          { text: 'မဖျက်ပါ' },
+          { text: 'ဖျက်မည်', onPress: async () => { await deleteRecurring(r.id); await reload(); } }])}>
+          <Text style={s.dim}>ကြာကြာနှိပ်ရင် ဖျက်မည်</Text></Pressable>
+      </View>))}
+    <Text style={s.h}>အသစ် ထည့်ရန်</Text>
+    <View style={s.segRow}>
+      {([['expense', 'ထွက်ငွေ'], ['income', 'ဝင်ငွေ']] as const).map(([k, label]) => (
+        <Pressable key={k} style={[s.seg, type === k && s.segActive]}
+          onPress={() => { setType(k); setCategoryId(null); }}>
+          <Text style={[s.segText, type === k && s.segTextActive]}>{label}</Text></Pressable>))}
+    </View>
+    <Text style={s.label}>အမျိုးအစား</Text>
+    <View style={s.chipRow}>{activeCats.map((c) => (
+      <Pressable key={c.id} style={[s.chip, categoryId === c.id && s.chipActive]}
+        onPress={() => setCategoryId(c.id)}>
+        <Text style={[s.chipText, categoryId === c.id && s.chipTextActive]}>{c.name}</Text></Pressable>))}
+    </View>
+    <Text style={s.label}>အိတ်</Text>
+    <View style={s.chipRow}>{activeWallets.map((w) => {
+      const active = (walletId ?? activeWallets[0]?.id) === w.id;
+      return (<Pressable key={w.id} style={[s.chip, active && s.chipActive]}
+        onPress={() => setWalletId(w.id)}>
+        <Text style={[s.chipText, active && s.chipTextActive]}>{w.name}</Text></Pressable>); })}
+    </View>
+    <Text style={s.label}>လုပ်ငန်း</Text>
+    <View style={s.chipRow}>
+      {(['shop', 'car', 'personal'] as Unit[]).map((u) => (
+        <Pressable key={u} style={[s.chip, unit === u && s.chipActive]} onPress={() => setUnit(u)}>
+          <Text style={[s.chipText, unit === u && s.chipTextActive]}>{UNIT_LABEL[u]}</Text></Pressable>))}
+    </View>
+    <TextInput style={s.input} value={amountText} onChangeText={setAmountText}
+      keyboardType="numeric" placeholder="ပမာဏ" placeholderTextColor={th.muted} />
+    <TextInput style={s.input} value={dayText} onChangeText={setDayText}
+      keyboardType="number-pad" placeholder="လတိုင်း ဘယ်ရက် (၁–၃၁)" placeholderTextColor={th.muted} />
+    <TextInput style={s.input} value={note} onChangeText={setNote}
+      placeholder="မှတ်ချက်" placeholderTextColor={th.muted} />
+    {!!msg && <Text style={s.rowText}>{msg}</Text>}
+    <Pressable style={s.btn} onPress={add}><Text style={s.btnText}>ထည့်မည်</Text></Pressable>
+  </ScrollView>);
+}
+
 
 type Styles = ReturnType<typeof makeStyles>;
 function makeStyles(th: Theme) {

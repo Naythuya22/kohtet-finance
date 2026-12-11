@@ -1,4 +1,4 @@
-import type { Category, Transaction, Unit, UnitFilter, Wallet } from './types';
+import type { Category, Debt, DebtPayment, Recurring, Transaction, Unit, UnitFilter, Wallet } from './types';
 
 const live = (t: Transaction) => t.deletedAt === null;
 
@@ -130,4 +130,55 @@ export function monthlySeries(txs: Transaction[], endMonth: string, count = 6,
     const s = monthSummary(txs, month, unit);
     return { month, income: s.income, expense: s.expense, net: s.net };
   });
+}
+
+/** Remaining = principal - payments whose linked tx is not soft-deleted. */
+export function debtRemaining(debt: Debt, payments: DebtPayment[], txs: Transaction[]): number {
+  const deleted = new Set(txs.filter((x) => x.deletedAt !== null).map((x) => x.id));
+  const paid = payments.filter((p) => p.debtId === debt.id &&
+    !(p.transactionId !== null && deleted.has(p.transactionId)))
+    .reduce((s, p) => s + p.amount, 0);
+  return Math.max(0, debt.principal - paid);
+}
+export function debtTotals(debts: Debt[], payments: DebtPayment[], txs: Transaction[]):
+  { receivable: number; payable: number; dueSoon: number } {
+  let receivable = 0, payable = 0, dueSoon = 0;
+  const today = todayYangon();
+  const soon = new Date(Date.parse(today) + 7 * 86400000).toISOString().slice(0, 10);
+  for (const d of debts) {
+    if (d.archived) continue;
+    const rem = debtRemaining(d, payments, txs);
+    if (rem <= 0) continue;
+    if (d.direction === 'owe_me') receivable += rem; else payable += rem;
+    if (d.dueDate && d.dueDate <= soon) dueSoon++;
+  }
+  return { receivable, payable, dueSoon };
+}
+export interface BudgetRow { categoryId: number; spent: number; budget: number;
+  pct: number; over: boolean }
+export function budgetRows(txs: Transaction[], cats: Category[], month: string): BudgetRow[] {
+  const spent = new Map(monthSummary(txs, month).byCategory
+    .filter((r) => r.kind === 'expense').map((r) => [r.categoryId, r.total]));
+  return cats.filter((c) => !c.archived && c.kind === 'expense' && c.budget > 0)
+    .map((c) => { const s = spent.get(c.id) ?? 0;
+      return { categoryId: c.id, spent: s, budget: c.budget,
+        pct: Math.round((s / c.budget) * 100), over: s > c.budget }; })
+    .sort((a, b) => b.pct - a.pct);
+}
+export const recurringRef = (id: number, month: string) => `recurring:${id}:${month}`;
+/** Recurring entries due on/before today this month, not yet generated (incl. deleted). */
+export function dueRecurring(list: Recurring[], existingRefs: Set<string>, today: string):
+  { rec: Recurring; date: string; ref: string }[] {
+  const month = today.slice(0, 7);
+  const [y, m] = month.split('-').map(Number);
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const out: { rec: Recurring; date: string; ref: string }[] = [];
+  for (const rec of list) {
+    if (!rec.active) continue;
+    const day = Math.min(Math.max(1, rec.dayOfMonth), lastDay);
+    const date = `${month}-${String(day).padStart(2, '0')}`;
+    const ref = recurringRef(rec.id, month);
+    if (date <= today && !existingRefs.has(ref)) out.push({ rec, date, ref });
+  }
+  return out;
 }

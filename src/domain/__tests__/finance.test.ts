@@ -1,5 +1,5 @@
-import { walletBalance, monthSummary, validateTx, findDuplicate, unitProfits, compareCategories, weaknesses, prevMonth, monthlySeries, dailyTotals } from '../finance';
-import type { Category, Transaction, Wallet } from '../types';
+import { walletBalance, monthSummary, validateTx, findDuplicate, unitProfits, compareCategories, weaknesses, prevMonth, monthlySeries, dailyTotals, debtRemaining, debtTotals, budgetRows, dueRecurring, recurringRef } from '../finance';
+import type { Category, Debt, DebtPayment, Recurring, Transaction, Wallet } from '../types';
 const wallet = (id: number, opening = 0): Wallet => ({ id, ownerId: 'o', name: `w${id}`,
   type: 'cash', currency: 'MMK', openingBalance: opening, openingDate: '2026-12-01',
   archived: false, sort: 0, createdAt: 0 });
@@ -92,5 +92,55 @@ describe('compare + budget + weakness', () => {
     const ser = monthlySeries(txs, '2026-12', 6, 'car');
     expect(ser).toHaveLength(6); expect(ser[5].month).toBe('2026-12');
     expect(dailyTotals(txs, '2026-12', 'car').get('2026-12-06')?.expense).toBe(420000);
+  });
+});
+
+const mkCat = (p: Partial<Category>): Category => ({ id: 1, ownerId: 'o', name: 'c',
+  kind: 'expense', icon: null, color: null, budget: 0, archived: false, sort: 0,
+  createdAt: 0, ...p });
+const debt = (p: Partial<Debt>): Debt => ({ id: 1, ownerId: 'o', person: 'A',
+  direction: 'i_owe', principal: 100000, interestRateBp: 0, openedDate: '2026-12-01',
+  dueDate: null, unit: 'personal', note: null, archived: false, createdAt: 0, ...p });
+const pay = (p: Partial<DebtPayment>): DebtPayment => ({ id: 1, ownerId: 'o', debtId: 1,
+  transactionId: 10, amount: 30000, date: '2026-12-05', ...p });
+describe('debts', () => {
+  it('remaining derived, ignores payment with deleted tx', () => {
+    const d = debt({});
+    expect(debtRemaining(d, [pay({}), pay({ id: 2, transactionId: 11, amount: 20000 })],
+      [tx({ id: 10 }), tx({ id: 11, deletedAt: 5 })])).toBe(70000);
+    expect(debtRemaining(d, [pay({ amount: 150000 })], [])).toBe(0);
+  });
+  it('totals by direction, archived/settled excluded', () => {
+    const debts = [debt({}), debt({ id: 2, direction: 'owe_me', principal: 50000 }),
+      debt({ id: 3, principal: 9000, archived: true })];
+    const r = debtTotals(debts, [pay({})], [tx({ id: 10 })]);
+    expect(r.payable).toBe(70000); expect(r.receivable).toBe(50000);
+  });
+});
+describe('budgetRows', () => {
+  it('progress + over flag, only budgeted expense cats', () => {
+    const cats = [mkCat({ id: 1, budget: 50000 }), mkCat({ id: 2, budget: 0 }),
+      mkCat({ id: 3, kind: 'income', budget: 999 })];
+    const rows = budgetRows([tx({ amount: 60000 }), tx({ categoryId: 2, amount: 5 })],
+      cats, '2026-12');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ spent: 60000, pct: 120, over: true });
+  });
+});
+const rec = (p: Partial<Recurring>): Recurring => ({ id: 1, ownerId: 'o', type: 'expense',
+  amount: 20000, categoryId: 1, walletId: 1, unit: 'personal', dayOfMonth: 5,
+  note: null, active: true, createdAt: 0, ...p });
+describe('dueRecurring', () => {
+  it('due once per month, idempotent via existing ref', () => {
+    expect(dueRecurring([rec({})], new Set(), '2026-12-04')).toHaveLength(0);
+    const due = dueRecurring([rec({})], new Set(), '2026-12-11');
+    expect(due).toHaveLength(1); expect(due[0].date).toBe('2026-12-05');
+    expect(dueRecurring([rec({})], new Set([recurringRef(1, '2026-12')]),
+      '2026-12-11')).toHaveLength(0);
+    expect(dueRecurring([rec({ active: false })], new Set(), '2026-12-11')).toHaveLength(0);
+  });
+  it('clamps day 31 to month end', () => {
+    const due = dueRecurring([rec({ dayOfMonth: 31 })], new Set(), '2026-02-28');
+    expect(due[0].date).toBe('2026-02-28');
   });
 });
