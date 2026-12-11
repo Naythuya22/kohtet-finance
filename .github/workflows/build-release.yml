@@ -1,0 +1,93 @@
+name: Build and release APK
+# Tag v* -> Release with kohtet-finance.apk + version.json (notes embedded).
+# HARD RULE: never actions/upload-artifact (storage quota). Releases only.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "20", cache: npm }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - run: npm ci
+      - run: npm test
+      - run: npx tsc --noEmit
+      - name: Prebuild Android
+        run: npx expo prebuild --platform android --no-install
+      - name: Prepare signing (own keystore from secrets; debug fallback warns)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+            {
+              echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore"
+              echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+              echo "KEY_ALIAS=$KEY_ALIAS"
+              echo "KEY_PASSWORD=$KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+            python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("android/app/build.gradle")
+          t = p.read_text()
+          signing = """
+              signingConfigs {
+                  release {
+                      storeFile file(System.getenv("KEYSTORE_FILE"))
+                      storePassword System.getenv("KEYSTORE_PASSWORD")
+                      keyAlias System.getenv("KEY_ALIAS")
+                      keyPassword System.getenv("KEY_PASSWORD")
+                  }
+              }
+          """
+          t = t.replace("buildTypes {", signing + "    buildTypes {", 1)
+          # point release buildType at release signing (first signingConfig after release {)
+          t = t.replace("signingConfig signingConfigs.debug", "signingConfig signingConfigs.release", 1)
+          p.write_text(t)
+          print("signing patched")
+          PY
+          else
+            echo "::warning::No keystore secrets — DEBUG signing. In-place updates will break. Set KEYSTORE_BASE64/KEYSTORE_PASSWORD/KEY_ALIAS/KEY_PASSWORD."
+          fi
+      - name: Build release APK
+        working-directory: android
+        run: ./gradlew assembleRelease
+      - name: Package APK and version.json
+        id: package
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./app.json').expo.version")"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then TAG="${GITHUB_REF_NAME}"; VERSION="${TAG#v}"; else TAG="v${VERSION}"; fi
+          cp android/app/build/outputs/apk/release/app-release.apk kohtet-finance.apk
+          APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/kohtet-finance.apk"
+          VERSION="$VERSION" APK_URL="$APK_URL" python3 - <<'PY'
+          import json, os, pathlib
+          notes = pathlib.Path("release-notes.txt").read_text(encoding="utf-8").strip() if pathlib.Path("release-notes.txt").exists() else ""
+          pathlib.Path("version.json").write_text(json.dumps(
+              {"version": os.environ["VERSION"], "apkUrl": os.environ["APK_URL"], "notes": notes},
+              ensure_ascii=False) + "\n", encoding="utf-8")
+          PY
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          ls -la kohtet-finance.apk version.json && cat version.json
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.package.outputs.tag }}
+          name: ကိုထက် ငွေစာရင်း ${{ steps.package.outputs.tag }}
+          files: |
+            kohtet-finance.apk
+            version.json
+          fail_on_unmatched_files: true

@@ -1,0 +1,22 @@
+export type TxType = 'income' | 'expense' | 'transfer';
+export type CategoryKind = 'income' | 'expense';
+export type WalletType = 'cash' | 'kpay' | 'wave' | 'bank' | 'other';
+
+export interface Wallet {
+  id: number; ownerId: string; name: string; type: WalletType;
+  currency: string; openingBalance: number; openingDate: string;
+  archived: boolean; sort: number; createdAt: number;
+}
+export interface Category {
+  id: number; ownerId: string; name: string; kind: CategoryKind;
+  icon: string | null; color: string | null; archived: boolean;
+  sort: number; createdAt: number;
+}
+export interface Transaction {
+  id: number; ownerId: string; type: TxType; amount: number;
+  walletId: number; toWalletId: number | null; categoryId: number | null;
+  fee: number; date: string; note: string | null; payee: string | null;
+  photo: string | null; source: string; sourceRef: string | null;
+  createdAt: number; updatedAt: number; deletedAt: number | null;
+}
+export const DEFAULT_OWNER_ID = 'owner-1';

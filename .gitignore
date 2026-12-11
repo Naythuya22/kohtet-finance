@@ -1,0 +1,16 @@
+node_modules/
+.expo/
+dist/
+*.keystore
+*.jks
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite
+*.sqlite3
+android/
+ios/
+*.apk
+*.aab
+keystore-base64.txt
