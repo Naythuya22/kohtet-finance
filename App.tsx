@@ -56,14 +56,14 @@ interface Theme {
 }
 const DARK: Theme = { dark: true, bg: '#0B1210', card: '#131E1A', border: '#24382F',
   green: '#2FA36B', green2: '#4CC38A', red: '#E06C60', text: '#EDF5F0', muted: '#93A89B',
-  donut: ['#2FA36B', '#D95F52', '#7E97B8', '#D3BE93', '#8A9A8B', '#B98F96', '#6E87A8'],
-  donutIncome: ['#2FA36B', '#4CC38A', '#7FB069', '#A7C957', '#40916C', '#74C69D', '#95D5B2'],
-  donutExpense: ['#D95F52', '#E06C60', '#C94F42', '#E88B7D', '#B23A48', '#F0A868', '#D98C8C'] };
+  donut: ['#2FA36B', '#D95F52', '#7E97B8', '#D3BE93', '#B98F96', '#8A9A8B', '#C98A5E', '#7E7FB8', '#5FA8A0', '#C2A15C'],
+  donutIncome: ['#2FA36B', '#D95F52', '#7E97B8', '#D3BE93', '#B98F96', '#8A9A8B', '#C98A5E', '#7E7FB8', '#5FA8A0', '#C2A15C'],
+  donutExpense: ['#2FA36B', '#D95F52', '#7E97B8', '#D3BE93', '#B98F96', '#8A9A8B', '#C98A5E', '#7E7FB8', '#5FA8A0', '#C2A15C'] };
 const LIGHT: Theme = { dark: false, bg: '#F4F7F4', card: '#FFFFFF', border: '#DCE6DE',
   green: '#1E8A57', green2: '#177A4C', red: '#C94F42', text: '#14231B', muted: '#5C7064',
-  donut: ['#1E8A57', '#D95F52', '#6E87A8', '#C9AE72', '#7E8F80', '#A87A82', '#5E7A9A'],
-  donutIncome: ['#1E8A57', '#2FA36B', '#40916C', '#74A12E', '#177A4C', '#5DA271', '#8FBC94'],
-  donutExpense: ['#C94F42', '#D95F52', '#B23A48', '#E07A5F', '#A93E3E', '#D98C5F', '#C97B84'] };
+  donut: ['#1E8A57', '#C94F42', '#5E7A9A', '#B89B5E', '#A87A82', '#6E8471', '#B0713F', '#6668A8', '#3E8A80', '#A8893F'],
+  donutIncome: ['#1E8A57', '#C94F42', '#5E7A9A', '#B89B5E', '#A87A82', '#6E8471', '#B0713F', '#6668A8', '#3E8A80', '#A8893F'],
+  donutExpense: ['#1E8A57', '#C94F42', '#5E7A9A', '#B89B5E', '#A87A82', '#6E8471', '#B0713F', '#6668A8', '#3E8A80', '#A8893F'] };
 
 type Tab = 'home' | 'list' | 'add' | 'report' | 'settings';
 type Overlay = 'debts' | 'budget' | 'recurring' | null;
@@ -469,13 +469,13 @@ function AddScreen({ ctx, s, onDone }: { ctx: Ctx; s: Styles; onDone: () => void
     <ScrollView contentContainerStyle={s.pad} keyboardShouldPersistTaps="handled">
     <Text style={s.title}>ထည့်ရန်</Text>
     <View style={s.segRow}>
-      {([['expense', 'ငွေလွှဲ'], ['income', 'ငွေလက်ခံ'], ['transfer', 'ကိုယ့်အိတ်လွှဲ']] as [TxType, string][])
+      {([['expense', 'ထွက်ငွေ'], ['income', 'ဝင်ငွေ'], ['transfer', 'ကိုယ့်အိတ်လွှဲ']] as [TxType, string][])
         .map(([t, label]) => (
           <Pressable key={t} style={[s.seg, type === t && s.segActive]}
             onPress={() => { setType(t); setCategoryId(null); setDebtId(null); }}>
             <Text style={[s.segText, type === t && s.segTextActive]}>{label}</Text></Pressable>))}
     </View>
-    <Text style={s.dim}>ငွေလွှဲ/ငွေလက်ခံ = စုစုပေါင်း ပြောင်းမယ် · ကိုယ့်အိတ်လွှဲ = ငွေ နေရာပဲ ပြောင်းမယ်</Text>
+    <Text style={s.dim}>ထွက်ငွေ/ဝင်ငွေ = စုစုပေါင်း ပြောင်းမယ် · ကိုယ့်အိတ်လွှဲ = ငွေ နေရာပဲ ပြောင်းမယ်</Text>
     <Text style={s.label}>လုပ်ငန်း</Text>
     <View style={s.chipRow}>
       {(['shop', 'car', 'personal'] as Unit[]).map((u) => (
