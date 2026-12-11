@@ -111,3 +111,42 @@ export function scheduleBridgeAutoExport(delayMs = 2500): void {
     })().catch(() => undefined);
   }, delayMs);
 }
+
+/** Stage 4.3 inbox: ညီ drops draft entry JSONs in <bridge>/inbox/. */
+export const INBOX_DIR_NAME = 'inbox';
+const uriTail = (u: string) => {
+  try { return decodeURIComponent(u).split(/[/:]/).pop() ?? ''; }
+  catch { return u.split('/').pop() ?? ''; }
+};
+async function inboxDirUri(create: boolean): Promise<string | null> {
+  const dirUri = await getMeta(DIR_KEY);
+  if (!dirUri) return null;
+  const children = await StorageAccessFramework.readDirectoryAsync(dirUri);
+  const hit = children.find((u) => uriTail(u) === INBOX_DIR_NAME);
+  if (hit) return hit;
+  return create
+    ? StorageAccessFramework.makeDirectoryAsync(dirUri, INBOX_DIR_NAME) : null;
+}
+export interface InboxFile { uri: string; name: string; text: string }
+/** Ensure inbox/ exists (so ညီ can write) and read pending *.json drafts. */
+export async function readBridgeInbox(): Promise<InboxFile[]> {
+  try {
+    const inbox = await inboxDirUri(true);
+    if (!inbox) return [];
+    const files = await StorageAccessFramework.readDirectoryAsync(inbox);
+    const out: InboxFile[] = [];
+    for (const uri of files) {
+      const name = uriTail(uri);
+      if (!name.toLowerCase().endsWith('.json')) continue;
+      try {
+        out.push({ uri, name,
+          text: await StorageAccessFramework.readAsStringAsync(uri) });
+      } catch { out.push({ uri, name, text: '' }); }
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name));
+  } catch { return []; }
+}
+export async function deleteBridgeInboxFile(uri: string): Promise<void> {
+  await StorageAccessFramework.deleteAsync(uri, { idempotent: true })
+    .catch(() => undefined);
+}

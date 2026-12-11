@@ -30,9 +30,11 @@ import {
 import { hasPin, setPin, tryBiometric, verifyPin } from './src/services/auth';
 import { exportBackupFile, importBackupJson, maybeDailySnapshot } from './src/services/backup';
 import {
-  bridgeDirLabel, exportSnapshotToBridge, getBridgeState, pickBridgeDirectory,
-  scheduleBridgeAutoExport, setBridgeAuto,
+  bridgeDirLabel, deleteBridgeInboxFile, exportSnapshotToBridge, getBridgeState,
+  pickBridgeDirectory, readBridgeInbox, scheduleBridgeAutoExport, setBridgeAuto,
+  type InboxFile,
 } from './src/services/bridge';
+import { inboxSourceRef, parseInboxJson, resolveInboxEntry } from './src/domain/inbox';
 import { checkForUpdate } from './src/services/updater';
 import { downloadAndInstall } from './src/services/updateDownload';
 
@@ -104,6 +106,8 @@ export default function App() {
   const [unit, setUnit] = useState<UnitFilter>('all');
   const [listCat, setListCat] = useState<number | null>(null);
   const [bioOn, setBioOn] = useState(true);
+  const [pending, setPending] = useState<InboxFile[]>([]);
+  const [pendingBusy, setPendingBusy] = useState(false);
   const th = dark ? DARK : LIGHT;
   const s = useMemo(() => makeStyles(th), [th]);
 
@@ -170,6 +174,18 @@ export default function App() {
     if (!locked && setupDone && !bridgeOpenedRef.current) {
       bridgeOpenedRef.current = true;
       scheduleBridgeAutoExport();
+      // Stage 4.3: pending ညီ drafts wait for owner confirm; drop dupes.
+      (async () => {
+        const [files, refs] = await Promise.all([readBridgeInbox(), listSourceRefs()]);
+        const fresh: InboxFile[] = [];
+        for (const f of files) {
+          const parsed = parseInboxJson(f.text, todayYangon());
+          if (parsed.ok && refs.has(inboxSourceRef(parsed.entry.id))) {
+            await deleteBridgeInboxFile(f.uri);
+          } else fresh.push(f);
+        }
+        if (fresh.length) setPending(fresh);
+      })().catch(() => undefined);
     }
   }, [locked, setupDone]);
 
@@ -255,6 +271,45 @@ export default function App() {
         setBio={async (b) => { setBioOn(b); await setMeta('biometric', b ? '1' : '0'); }} />}
       </>)}
     </View>
+    {pending.length > 0 && (() => {
+      const f = pending[0];
+      const parsed = parseInboxJson(f.text, todayYangon());
+      const resolved = parsed.ok ? resolveInboxEntry(parsed.entry, wallets, cats) : null;
+      const err = !parsed.ok ? parsed.error : resolved && !resolved.ok ? resolved.error : null;
+      const e = parsed.ok ? parsed.entry : null;
+      const next = async () => { setPending(pending.slice(1)); };
+      const accept = async () => {
+        if (!resolved?.ok || pendingBusy) return;
+        setPendingBusy(true);
+        try {
+          await addTransaction(resolved.tx);
+          await deleteBridgeInboxFile(f.uri);
+          await reload(); scheduleBridgeAutoExport(); await next();
+        } catch { Alert.alert('သိမ်းမရပါ', 'နောက်တစ်ခါ စမ်းပါ'); }
+        setPendingBusy(false);
+      };
+      const reject = async () => {
+        if (pendingBusy) return;
+        setPendingBusy(true);
+        await deleteBridgeInboxFile(f.uri); await next(); setPendingBusy(false);
+      };
+      return (<View style={s.pendingWrap}><View style={s.card}>
+        <Text style={s.h2}>ညီ ပို့တဲ့ စာရင်း မူကြမ်း ({pending.length} ခု ကျန်)</Text>
+        {e ? (<>
+          <Text style={[s.bigNum2, { color: e.type === 'income' ? th.green2 : th.red }]}>
+            {e.type === 'income' ? '+' : '−'}{formatKyat(e.amount)} ကျပ်</Text>
+          <Text style={s.rowText}>{e.type === 'income' ? 'ဝင်ငွေ' : 'ထွက်ငွေ'} · {UNIT_LABEL[e.unit]} · {e.walletName} · {e.categoryName}</Text>
+          <Text style={s.dim}>{e.date}{e.note ? ` · ${e.note}` : ''}</Text>
+        </>) : <Text style={s.dim}>{f.name}</Text>}
+        {!!err && <Text style={s.err}>{err} — လက်ခံလို့ မရပါ၊ ပယ်လို့ပဲ ရပါတယ်</Text>}
+        <View style={s.row3}>
+          <Pressable style={[s.btn, { flex: 1, backgroundColor: th.red }]} onPress={reject}>
+            <Text style={s.btnText}>ပယ်မည်</Text></Pressable>
+          {!err && <Pressable style={[s.btn, { flex: 1 }]} onPress={accept}>
+            <Text style={s.btnText}>လက်ခံပြီး သိမ်းမည်</Text></Pressable>}
+        </View>
+      </View></View>);
+    })()}
     <View style={s.tabBar}>
       {tabs.map((t) => t.key === 'add' ? (
         <Pressable key={t.key} style={s.fabWrap} onPress={() => { setOverlay(null); setTab('add'); }}>
@@ -1418,6 +1473,7 @@ function makeStyles(th: Theme) {
       justifyContent: 'center' },
     subPanel: { gap: 10, paddingVertical: 10 },
     budgetRow: { flexDirection: 'row', gap: 8 },
+    pendingWrap: { position: 'absolute', left: 14, right: 14, bottom: 110 },
     tabBar: { position: 'absolute', left: 14, right: 14, bottom: 18, flexDirection: 'row',
       backgroundColor: th.card, borderWidth: 1, borderColor: th.border, borderRadius: 26,
       paddingHorizontal: 8, paddingTop: 10, paddingBottom: 8,
