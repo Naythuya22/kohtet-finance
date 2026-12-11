@@ -1,35 +1,64 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import Constants from 'expo-constants';
 import {
   addCategory, addTransaction, addWallet, archiveCategory, archiveWallet,
-  getMeta, listCategories, listTransactions, listWallets, setMeta,
+  getMeta, listCategories, listTransactions, listWallets, setCategoryBudget, setMeta,
   softDeleteTransaction, undoDeleteTransaction,
 } from './src/data/db';
-import { findDuplicate, monthSummary, todayYangon, validateTx, walletBalance } from './src/domain/finance';
+import {
+  compareCategories, dailyTotals, findDuplicate, monthSummary, monthlySeries,
+  shiftMonth, todayYangon, unitProfits, validateTx, walletBalance, weaknesses,
+} from './src/domain/finance';
 import { formatKyat, lakhLabel, parseAmount } from './src/domain/money';
-import { DEFAULT_OWNER_ID, type Category, type Transaction, type TxType, type Wallet } from './src/domain/types';
+import {
+  DEFAULT_OWNER_ID, type Category, type Transaction, type TxType, type Unit,
+  type UnitFilter, type Wallet,
+} from './src/domain/types';
 import { hasPin, setPin, tryBiometric, verifyPin } from './src/services/auth';
 import { exportBackupFile, importBackupJson, maybeDailySnapshot } from './src/services/backup';
 import { checkForUpdate } from './src/services/updater';
 import { downloadAndInstall } from './src/services/updateDownload';
 
-const VERSION = Constants.expoConfig?.version ?? '0.1.0';
+const VERSION = Constants.expoConfig?.version ?? '0.2.0';
 const DEFAULT_WALLETS = [
   { name: 'လက်ငွေ', type: 'cash' as const }, { name: 'KPay', type: 'kpay' as const },
   { name: 'Wave', type: 'wave' as const }, { name: 'ဘဏ်', type: 'bank' as const }];
 const DEFAULT_CATS: { name: string; kind: 'income' | 'expense' }[] = [
   { name: 'ဆိုင်ဝင်ငွေ', kind: 'income' }, { name: 'ကုန်ကားငွေ', kind: 'income' },
   { name: 'အခြားဝင်ငွေ', kind: 'income' },
-  { name: 'အိမ်သုံး', kind: 'expense' }, { name: 'စားစရိတ်', kind: 'expense' },
-  { name: 'ဆီဖိုး/ခရီး', kind: 'expense' }, { name: 'ဆိုင်ရင်းနှီး', kind: 'expense' },
-  { name: 'အကြွေးဆပ်', kind: 'expense' }, { name: 'လှူဒါန်း', kind: 'expense' },
-  { name: 'အခြားထွက်ငွေ', kind: 'expense' }];
+  { name: 'အိမ်သုံး', kind: 'expense' }, { name: 'မနက်ဈေးဖိုး', kind: 'expense' },
+  { name: 'စားစရိတ်', kind: 'expense' }, { name: 'ဆီဖိုး/ခရီး', kind: 'expense' },
+  { name: 'ဆိုင်ရင်းနှီး', kind: 'expense' }, { name: 'အကြွေးဆပ်', kind: 'expense' },
+  { name: 'လှူဒါန်း', kind: 'expense' }, { name: 'အခြားထွက်ငွေ', kind: 'expense' }];
+const UNITS: { key: UnitFilter; label: string }[] = [
+  { key: 'shop', label: 'ဆိုင်' }, { key: 'car', label: 'ကား' }, { key: 'all', label: 'အားလုံး' }];
+const UNIT_LABEL: Record<Unit, string> = { shop: 'ဆိုင်', car: 'ကား', personal: 'ကိုယ်ပိုင်' };
+const MONTH_MY = ['ဇန်နဝါရီ', 'ဖေဖော်ဝါရီ', 'မတ်', 'ဧပြီ', 'မေ', 'ဇွန်',
+  'ဇူလိုင်', 'သြဂုတ်', 'စက်တင်ဘာ', 'အောက်တိုဘာ', 'နိုဝင်ဘာ', 'ဒီဇင်ဘာ'];
+const monthLabel = (m: string) => `${MONTH_MY[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
 
-type Tab = 'home' | 'add' | 'history' | 'settings';
+interface Theme {
+  dark: boolean; bg: string; card: string; border: string; green: string;
+  green2: string; red: string; text: string; muted: string; donut: string[];
+}
+const DARK: Theme = { dark: true, bg: '#0B1210', card: '#131E1A', border: '#24382F',
+  green: '#2FA36B', green2: '#4CC38A', red: '#E06C60', text: '#EDF5F0', muted: '#93A89B',
+  donut: ['#2FA36B', '#D95F52', '#7E97B8', '#D3BE93', '#8A9A8B', '#B98F96', '#6E87A8'] };
+const LIGHT: Theme = { dark: false, bg: '#F4F7F4', card: '#FFFFFF', border: '#DCE6DE',
+  green: '#1E8A57', green2: '#177A4C', red: '#C94F42', text: '#14231B', muted: '#5C7064',
+  donut: ['#1E8A57', '#D95F52', '#6E87A8', '#C9AE72', '#7E8F80', '#A87A82', '#5E7A9A'] };
+
+type Tab = 'home' | 'list' | 'add' | 'report' | 'settings';
+interface Ctx {
+  th: Theme; wallets: Wallet[]; cats: Category[]; txs: Transaction[];
+  month: string; setMonth: (m: string) => void; unit: UnitFilter;
+  setUnit: (u: UnitFilter) => void; reload: () => Promise<void>;
+  goList: (catId: number | null) => void;
+}
 
 export default function App() {
   const [locked, setLocked] = useState(true);
@@ -42,6 +71,13 @@ export default function App() {
   const [setupDone, setSetupDone] = useState<boolean | null>(null);
   const [openings, setOpenings] = useState<string[]>(DEFAULT_WALLETS.map(() => '0'));
   const [msg, setMsg] = useState('');
+  const [dark, setDark] = useState(true);
+  const [month, setMonth] = useState(todayYangon().slice(0, 7));
+  const [unit, setUnit] = useState<UnitFilter>('all');
+  const [listCat, setListCat] = useState<number | null>(null);
+  const [bioOn, setBioOn] = useState(true);
+  const th = dark ? DARK : LIGHT;
+  const s = useMemo(() => makeStyles(th), [th]);
 
   const reload = useCallback(async () => {
     const [w, c, t] = await Promise.all([listWallets(), listCategories(), listTransactions()]);
@@ -50,19 +86,25 @@ export default function App() {
 
   useEffect(() => { (async () => {
     setPinExists(await hasPin());
-    setSetupDone((await getMeta('setup_done')) === '1');
+    const done = (await getMeta('setup_done')) === '1';
+    setSetupDone(done);
+    setDark((await getMeta('theme')) !== 'light');
+    setBioOn((await getMeta('biometric')) !== '0');
     await reload();
+    if (done) {
+      const c = await listCategories();
+      if (!c.some((x) => x.name === 'မနက်ဈေးဖိုး')) {
+        await addCategory({ ownerId: DEFAULT_OWNER_ID, name: 'မနက်ဈေးဖိုး', kind: 'expense',
+          icon: null, color: null, budget: 0, archived: false, sort: c.length });
+        await reload();
+      }
+    }
     maybeDailySnapshot(todayYangon()).catch(() => undefined);
   })(); }, [reload]);
 
-  useEffect(() => { if (pinExists && locked) tryBiometric().then((ok) => { if (ok) setLocked(false); }); },
-    [pinExists, locked]);
-
-  const month = todayYangon().slice(0, 7);
-  const summary = useMemo(() => monthSummary(txs, month), [txs, month]);
-  const totalBalance = useMemo(
-    () => wallets.filter((w) => !w.archived).reduce((s, w) => s + walletBalance(w, txs), 0),
-    [wallets, txs]);
+  useEffect(() => {
+    if (pinExists && locked && bioOn) tryBiometric().then((ok) => { if (ok) setLocked(false); });
+  }, [pinExists, locked, bioOn]);
 
   async function submitPin() {
     if (!/^\d{4,6}$/.test(pinInput)) { setMsg('PIN ၄–၆ လုံး ရိုက်ပါ'); return; }
@@ -71,7 +113,6 @@ export default function App() {
     else setMsg('PIN မှားနေပါတယ်');
     setPinInput('');
   }
-
   async function finishSetup() {
     const today = todayYangon();
     for (let i = 0; i < DEFAULT_WALLETS.length; i++) {
@@ -83,33 +124,34 @@ export default function App() {
     }
     for (let i = 0; i < DEFAULT_CATS.length; i++) {
       await addCategory({ ownerId: DEFAULT_OWNER_ID, name: DEFAULT_CATS[i].name,
-        kind: DEFAULT_CATS[i].kind, icon: null, color: null, archived: false, sort: i });
+        kind: DEFAULT_CATS[i].kind, icon: null, color: null, budget: 0, archived: false, sort: i });
     }
     await setMeta('setup_done', '1'); setSetupDone(true); await reload();
   }
 
   if (pinExists === null || setupDone === null) {
-    return <View style={s.center}><Text>ခဏ စောင့်ပါ…</Text></View>;
+    return <View style={[s.center, { backgroundColor: th.bg }]}>
+      <Text style={{ color: th.text }}>ခဏ စောင့်ပါ…</Text></View>;
   }
   if (locked) {
-    return (<View style={s.center}>
+    return (<View style={[s.center, { backgroundColor: th.bg }]}>
+      <StatusBar style={dark ? 'light' : 'dark'} />
       <Text style={s.title}>ကိုထက် ငွေစာရင်း</Text>
-      <Text>{pinExists ? 'PIN ရိုက်ပါ' : 'PIN အသစ် သတ်မှတ်ပါ (၄–၆ လုံး)'}</Text>
+      <Text style={{ color: th.muted }}>{pinExists ? 'PIN ရိုက်ပါ' : 'PIN အသစ် သတ်မှတ်ပါ (၄–၆ လုံး)'}</Text>
       <TextInput style={s.pin} value={pinInput} onChangeText={setPinInput}
-        keyboardType="number-pad" secureTextEntry maxLength={6} />
+        keyboardType="number-pad" secureTextEntry maxLength={6} placeholderTextColor={th.muted} />
       {!!msg && <Text style={s.err}>{msg}</Text>}
       <Pressable style={s.btn} onPress={submitPin}><Text style={s.btnText}>ဖွင့်မည်</Text></Pressable>
-      <StatusBar style="auto" />
     </View>);
   }
   if (!setupDone) {
-    return (<ScrollView contentContainerStyle={s.pad}>
+    return (<ScrollView style={{ backgroundColor: th.bg }} contentContainerStyle={s.pad}>
       <Text style={s.title}>အစလက်ကျန် ထည့်ပါ</Text>
-      <Text>ဒီနေ့ အိတ်တစ်ခုချင်းမှာ ငွေ ဘယ်လောက် ရှိလဲ ထည့်ပါ (မရှိရင် 0)</Text>
+      <Text style={{ color: th.muted }}>ဒီနေ့ အိတ်တစ်ခုချင်းမှာ ငွေ ဘယ်လောက် ရှိလဲ ထည့်ပါ (မရှိရင် 0)</Text>
       {DEFAULT_WALLETS.map((w, i) => (
         <View key={w.name}>
           <Text style={s.label}>{w.name}</Text>
-          <TextInput style={s.input} value={openings[i]} keyboardType="default"
+          <TextInput style={s.input} value={openings[i]} keyboardType="number-pad"
             onChangeText={(v) => setOpenings(openings.map((o, j) => (j === i ? v : o)))} />
         </View>))}
       {!!msg && <Text style={s.err}>{msg}</Text>}
@@ -117,55 +159,177 @@ export default function App() {
     </ScrollView>);
   }
 
-  return (<View style={s.flex}>
-    <StatusBar style="auto" />
-    <View style={s.header}><Text style={s.title}>ကိုထက် ငွေစာရင်း</Text>
-      <Text>စုစုပေါင်း {formatKyat(totalBalance)} ကျပ်</Text></View>
+  const ctx: Ctx = { th, wallets, cats, txs, month, setMonth, unit, setUnit, reload,
+    goList: (catId) => { setListCat(catId); setTab('list'); } };
+  const tabs: { key: Tab; label: string; icon: string }[] = [
+    { key: 'home', label: 'ပင်မ', icon: '⌂' }, { key: 'list', label: 'စာရင်း', icon: '☰' },
+    { key: 'add', label: 'ထည့်ရန်', icon: '+' }, { key: 'report', label: 'အစီရင်ခံ', icon: '◔' },
+    { key: 'settings', label: 'ဆက်တင်', icon: '⚙' }];
+
+  return (<View style={[s.flex, { backgroundColor: th.bg }]}>
+    <StatusBar style={dark ? 'light' : 'dark'} />
     <View style={s.flex}>
-      {tab === 'home' && (<ScrollView contentContainerStyle={s.pad}>
-        <Text style={s.h}>ဒီလ ({month})</Text>
-        <Text>ဝင်ငွေ {formatKyat(summary.income)} · ထွက်ငွေ {formatKyat(summary.expense)} · ကျန် {formatKyat(summary.net)}</Text>
-        <Text style={s.h}>အိတ်များ</Text>
-        {wallets.filter((w) => !w.archived).map((w) => (
-          <Text key={w.id} style={s.row}>{w.name}: {formatKyat(walletBalance(w, txs))} ကျပ်</Text>))}
-        <Text style={s.h}>အမျိုးအစားအလိုက်</Text>
-        {summary.byCategory.map((r) => (
-          <Text key={`${r.kind}-${r.categoryId}`} style={s.row}>
-            {cats.find((c) => c.id === r.categoryId)?.name ?? '—'}: {formatKyat(r.total)}</Text>))}
-      </ScrollView>)}
-      {tab === 'add' && <AddScreen wallets={wallets} cats={cats} txs={txs}
-        onDone={async () => { await reload(); setTab('home'); }} />}
-      {tab === 'history' && (<FlatList data={txs} keyExtractor={(t) => String(t.id)}
-        contentContainerStyle={s.pad} renderItem={({ item }) => (
-          <Pressable style={s.rowBox} onLongPress={() => Alert.alert('ဖျက်မလား', '', [
-            { text: 'မဖျက်ပါ' },
-            { text: 'ဖျက်မည်', onPress: async () => {
-              await softDeleteTransaction(item.id); await reload();
-              Alert.alert('ဖျက်ပြီး', '', [{ text: 'ပြန်ယူမည်',
-                onPress: async () => { await undoDeleteTransaction(item.id); await reload(); } },
-                { text: 'OK' }]);
-            } }])}>
-            <Text>{item.date} · {item.type === 'transfer' ? 'လွှဲ' :
-              cats.find((c) => c.id === item.categoryId)?.name ?? item.type} · {formatKyat(item.amount)} ကျပ်
-              {item.fee ? ` (fee ${formatKyat(item.fee)})` : ''}</Text>
-            {!!item.note && <Text style={s.dim}>{item.note}</Text>}
-          </Pressable>)} />)}
-      {tab === 'settings' && <SettingsScreen wallets={wallets} cats={cats} reload={reload} />}
+      {tab === 'home' && <Home ctx={ctx} s={s} />}
+      {tab === 'list' && <ListScreen ctx={ctx} s={s} catFilter={listCat}
+        clearCat={() => setListCat(null)} />}
+      {tab === 'add' && <AddScreen ctx={ctx} s={s} onDone={async () => { await reload(); setTab('home'); }} />}
+      {tab === 'report' && <Report ctx={ctx} s={s} />}
+      {tab === 'settings' && <Settings ctx={ctx} s={s} dark={dark} bioOn={bioOn}
+        setDark={async (d) => { setDark(d); await setMeta('theme', d ? 'dark' : 'light'); }}
+        setBio={async (b) => { setBioOn(b); await setMeta('biometric', b ? '1' : '0'); }} />}
     </View>
-    <View style={s.tabs}>
-      {([['home', 'ပင်မ'], ['add', 'ထည့်ရန်'], ['history', 'စာရင်း'], ['settings', 'ဆက်တင်']] as [Tab, string][])
-        .map(([t, label]) => (
-          <Pressable key={t} style={[s.tabBtn, tab === t && s.tabActive]} onPress={() => setTab(t)}>
-            <Text>{label}</Text></Pressable>))}
+    <View style={s.tabBar}>
+      {tabs.map((t) => t.key === 'add' ? (
+        <Pressable key={t.key} style={s.fabWrap} onPress={() => setTab('add')}>
+          <View style={[s.fab, tab === 'add' && { backgroundColor: th.green2 }]}>
+            <Text style={s.fabText}>+</Text></View>
+          <Text style={[s.tabLabel, { color: tab === 'add' ? th.green2 : th.muted }]}>{t.label}</Text>
+        </Pressable>) : (
+        <Pressable key={t.key} style={s.tabBtn} onPress={() => setTab(t.key)}>
+          <Text style={[s.tabIcon, { color: tab === t.key ? th.green2 : th.muted }]}>{t.icon}</Text>
+          <Text style={[s.tabLabel, { color: tab === t.key ? th.green2 : th.muted }]}>{t.label}</Text>
+          {tab === t.key && <View style={s.tabDot} />}
+        </Pressable>))}
     </View>
   </View>);
 }
 
-function AddScreen({ wallets, cats, txs, onDone }:
-  { wallets: Wallet[]; cats: Category[]; txs: Transaction[]; onDone: () => void }) {
+function UnitSwitch({ ctx, s }: { ctx: Ctx; s: Styles }) {
+  return (<View style={s.segRow}>{UNITS.map((u) => (
+    <Pressable key={u.key} style={[s.seg, ctx.unit === u.key && s.segActive]}
+      onPress={() => ctx.setUnit(u.key)}>
+      <Text style={[s.segText, ctx.unit === u.key && s.segTextActive]}>{u.label}</Text>
+    </Pressable>))}</View>);
+}
+function MonthSwitch({ ctx, s }: { ctx: Ctx; s: Styles }) {
+  return (<View style={s.monthRow}>
+    <Pressable style={s.arrow} onPress={() => ctx.setMonth(shiftMonth(ctx.month, -1))}>
+      <Text style={s.arrowText}>‹</Text></Pressable>
+    <Text style={s.monthText}>{monthLabel(ctx.month)}</Text>
+    <Pressable style={s.arrow} onPress={() => ctx.setMonth(shiftMonth(ctx.month, 1))}>
+      <Text style={s.arrowText}>›</Text></Pressable>
+  </View>);
+}
+
+function Home({ ctx, s }: { ctx: Ctx; s: Styles }) {
+  const { th, wallets, cats, txs, month, unit } = ctx;
+  const summary = useMemo(() => monthSummary(txs, month, unit), [txs, month, unit]);
+  const total = wallets.filter((w) => !w.archived)
+    .reduce((sum, w) => sum + walletBalance(w, txs), 0);
+  const weak = useMemo(() => weaknesses(txs, cats, month, unit), [txs, cats, month, unit]);
+  const profits = useMemo(() => unitProfits(txs, month), [txs, month]);
+  const catName = (id: number | null) => cats.find((c) => c.id === id)?.name ?? '—';
+  return (<ScrollView contentContainerStyle={s.pad}>
+    <Text style={s.title}>ကိုထက် ငွေစာရင်း</Text>
+    <UnitSwitch ctx={ctx} s={s} />
+    <View style={s.card}>
+      <Text style={s.dim}>စုစုပေါင်း လက်ကျန်</Text>
+      <Text style={s.bigNum}>{formatKyat(total)} ကျပ်</Text>
+      <Text style={s.dim}>{monthLabel(month)} · {unit === 'all' ? 'အားလုံး' : UNIT_LABEL[unit]}</Text>
+    </View>
+    <View style={s.row3}>
+      <View style={[s.miniCard, { flex: 1 }]}><Text style={s.dim}>ဝင်ငွေ</Text>
+        <Text style={[s.miniNum, { color: th.green2 }]}>{formatKyat(summary.income)}</Text></View>
+      <View style={[s.miniCard, { flex: 1 }]}><Text style={s.dim}>ထွက်ငွေ</Text>
+        <Text style={[s.miniNum, { color: th.red }]}>{formatKyat(summary.expense)}</Text></View>
+      <View style={[s.miniCard, { flex: 1 }]}><Text style={s.dim}>ကျန်</Text>
+        <Text style={[s.miniNum, { color: summary.net >= 0 ? th.green2 : th.red }]}>
+          {summary.net >= 0 ? '+' : ''}{formatKyat(summary.net)}</Text></View>
+    </View>
+    {weak.length > 0 && (<View style={[s.card, { borderColor: th.red }]}>
+      <Text style={[s.h, { color: th.red, marginTop: 0 }]}>အားနည်းချက်</Text>
+      {weak.slice(0, 3).map((w) => (
+        <Text key={String(w.categoryId)} style={s.rowText}>
+          {catName(w.categoryId)} ဒီလ {formatKyat(w.total)} — ပြီးခဲ့တဲ့လထက် +{w.pct}% တက်နေတယ်
+          (ဝင်ငွေ သိသိသာသာ မတက်ပါ)</Text>))}
+    </View>)}
+    <Text style={s.h}>လုပ်ငန်းအလိုက် အမြတ်</Text>
+    {profits.map((p) => (
+      <View key={p.unit} style={s.listCard}>
+        <View style={[s.dot, { backgroundColor: p.unit === 'shop' ? th.green : p.unit === 'car' ? '#7E97B8' : '#D3BE93' }]} />
+        <Text style={[s.rowText, { flex: 1 }]}>{UNIT_LABEL[p.unit]}</Text>
+        <Text style={s.dim}>ဝင် {formatKyat(p.income)} · ထွက် {formatKyat(p.expense)}  </Text>
+        <Text style={[s.rowText, { color: p.net >= 0 ? th.green2 : th.red }]}>
+          {p.net >= 0 ? '+' : ''}{formatKyat(p.net)}</Text>
+      </View>))}
+    <Text style={s.h}>အိတ်များ</Text>
+    {wallets.filter((w) => !w.archived).map((w, i) => (
+      <View key={w.id} style={s.listCard}>
+        <View style={[s.dot, { backgroundColor: th.donut[i % th.donut.length] }]} />
+        <Text style={[s.rowText, { flex: 1 }]}>{w.name}</Text>
+        <Text style={s.rowText}>{formatKyat(walletBalance(w, txs))}</Text>
+      </View>))}
+  </ScrollView>);
+}
+
+function ListScreen({ ctx, s, catFilter, clearCat }:
+  { ctx: Ctx; s: Styles; catFilter: number | null; clearCat: () => void }) {
+  const { th, cats, txs, wallets, month, unit, reload } = ctx;
+  const [query, setQuery] = useState('');
+  const catName = (id: number | null) => cats.find((c) => c.id === id)?.name ?? '—';
+  const walletName = (id: number) => wallets.find((w) => w.id === id)?.name ?? '';
+  const rows = txs.filter((t) => t.date.startsWith(month))
+    .filter((t) => unit === 'all' || (t.unit ?? 'personal') === unit)
+    .filter((t) => catFilter === null || t.categoryId === catFilter)
+    .filter((t) => !query.trim() || catName(t.categoryId).includes(query.trim()) ||
+      (t.note ?? '').includes(query.trim()) || String(t.amount).includes(query.trim()));
+  const days = useMemo(() => {
+    const map = new Map<string, Transaction[]>();
+    for (const t of rows) map.set(t.date, [...(map.get(t.date) ?? []), t]);
+    return [...map.entries()].sort((a, b) => b[0].localeCompare(a[0]));
+  }, [rows]);
+  const today = todayYangon();
+  const dayLabel = (d: string) => d === today ? 'ဒီနေ့' : d;
+  return (<ScrollView contentContainerStyle={s.pad}>
+    <Text style={s.title}>စာရင်း</Text>
+    <MonthSwitch ctx={ctx} s={s} />
+    <UnitSwitch ctx={ctx} s={s} />
+    <TextInput style={s.input} value={query} onChangeText={setQuery}
+      placeholder="ရှာရန်…" placeholderTextColor={th.muted} />
+    {catFilter !== null && (<Pressable style={s.chipActive2} onPress={clearCat}>
+      <Text style={{ color: th.text }}>{catName(catFilter)} ပဲ ပြနေသည် — အကုန်ပြရန် နှိပ်ပါ</Text>
+    </Pressable>)}
+    {days.length === 0 && <Text style={s.dim}>စာရင်း မရှိသေးပါ</Text>}
+    {days.map(([date, items]) => {
+      const net = items.reduce((sum, t) => sum +
+        (t.type === 'income' ? t.amount : t.type === 'expense' ? -t.amount : -t.fee), 0);
+      return (<View key={date}>
+        <View style={s.dayHead}><Text style={s.h2}>{dayLabel(date)}</Text>
+          <Text style={{ color: net >= 0 ? th.green2 : th.red, fontWeight: '700' }}>
+            {net >= 0 ? '+' : ''}{formatKyat(net)}</Text></View>
+        {items.map((t) => (
+          <Pressable key={t.id} style={s.listCard} onLongPress={() => Alert.alert('ဖျက်မလား', '', [
+            { text: 'မဖျက်ပါ' },
+            { text: 'ဖျက်မည်', onPress: async () => {
+              await softDeleteTransaction(t.id); await reload();
+              Alert.alert('ဖျက်ပြီး', '', [{ text: 'ပြန်ယူမည်',
+                onPress: async () => { await undoDeleteTransaction(t.id); await reload(); } },
+                { text: 'OK' }]);
+            } }])}>
+            <View style={[s.dot, { backgroundColor: t.type === 'income' ? th.green :
+              t.type === 'expense' ? th.red : th.muted }]} />
+            <View style={{ flex: 1 }}>
+              <Text style={s.rowText}>{t.type === 'transfer' ? 'အိတ်လွှဲ' : catName(t.categoryId)}</Text>
+              <Text style={s.dim}>{walletName(t.walletId)}
+                {t.type === 'transfer' ? ` → ${walletName(t.toWalletId ?? 0)}` : ''}
+                {' · '}{UNIT_LABEL[t.unit ?? 'personal']}{t.note ? ` · ${t.note}` : ''}</Text>
+            </View>
+            <Text style={[s.rowText, { color: t.type === 'income' ? th.green2 :
+              t.type === 'expense' ? th.red : th.muted }]}>
+              {t.type === 'income' ? '+' : t.type === 'expense' ? '−' : ''}{formatKyat(t.amount)}
+              {t.fee ? ` (fee ${formatKyat(t.fee)})` : ''}</Text>
+          </Pressable>))}
+      </View>);
+    })}
+  </ScrollView>);
+}
+
+function AddScreen({ ctx, s, onDone }: { ctx: Ctx; s: Styles; onDone: () => void }) {
+  const { th, wallets, cats, txs } = ctx;
   const [type, setType] = useState<TxType>('expense');
-  const [amountText, setAmountText] = useState('');
+  const [digits, setDigits] = useState('');
   const [feeText, setFeeText] = useState('');
+  const [unit, setUnit] = useState<Unit>('personal');
   const [walletId, setWalletId] = useState<number | null>(null);
   const [toWalletId, setToWalletId] = useState<number | null>(null);
   const [categoryId, setCategoryId] = useState<number | null>(null);
@@ -173,21 +337,23 @@ function AddScreen({ wallets, cats, txs, onDone }:
   const [date, setDate] = useState(todayYangon());
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
-  const amount = parseAmount(amountText);
+  const amount = digits ? Number(digits) : 0;
   const activeWallets = wallets.filter((w) => !w.archived);
   const activeCats = cats.filter((c) => !c.archived && c.kind === type);
-
+  const press = (k: string) => {
+    if (k === '⌫') setDigits(digits.slice(0, -1));
+    else if (digits.length < 12) setDigits((digits + k).replace(/^0+(?=\d)/, ''));
+  };
   async function save(force = false) {
     if (saving) return;
     const fee = feeText.trim() ? parseAmount(feeText) : 0;
-    const cand = { ownerId: DEFAULT_OWNER_ID, type, amount: amount ?? 0,
+    const cand = { ownerId: DEFAULT_OWNER_ID, type, amount,
       walletId: walletId ?? activeWallets[0]?.id ?? 0,
       toWalletId: type === 'transfer' ? toWalletId : null,
       categoryId: type === 'transfer' ? null : categoryId,
-      fee: fee ?? -1, date, note: note || null, payee: null, photo: null,
+      fee: fee ?? -1, unit, date, note: note || null, payee: null, photo: null,
       source: 'manual', sourceRef: null };
-    const bad = validateTx(cand);
-    if (bad || fee === null) { setErr('အချက်အလက် စစ်ပါ (ပမာဏ/အိတ်/အမျိုးအစား)'); return; }
+    if (validateTx(cand) || fee === null) { setErr('အချက်အလက် စစ်ပါ (ပမာဏ/အိတ်/အမျိုးအစား)'); return; }
     if (!force && findDuplicate(txs, cand, Date.now())) {
       Alert.alert('ထပ်နေနိုင်ပါတယ်', 'ဒီပမာဏ အခုလေးတင် ထည့်ထားပါတယ်။ ထပ်ထည့်မလား?', [
         { text: 'မထည့်ပါ' }, { text: 'ထည့်မည်', onPress: () => save(true) }]);
@@ -197,56 +363,208 @@ function AddScreen({ wallets, cats, txs, onDone }:
     try { await addTransaction(cand); onDone(); }
     catch { setErr('သိမ်းလို့ မရပါ'); } finally { setSaving(false); }
   }
-
+  const chip = (active: boolean) => [s.chip, active && s.chipActive];
+  const chipText = (active: boolean) => [s.chipText, active && s.chipTextActive];
   return (<ScrollView contentContainerStyle={s.pad}>
-    <View style={s.chipRow}>
+    <Text style={s.title}>ထည့်ရန်</Text>
+    <View style={s.segRow}>
       {([['expense', 'ထွက်ငွေ'], ['income', 'ဝင်ငွေ'], ['transfer', 'အိတ်လွှဲ']] as [TxType, string][])
         .map(([t, label]) => (
-          <Pressable key={t} style={[s.chip, type === t && s.chipActive]}
-            onPress={() => { setType(t); setCategoryId(null); }}><Text>{label}</Text></Pressable>))}
+          <Pressable key={t} style={[s.seg, type === t && s.segActive]}
+            onPress={() => { setType(t); setCategoryId(null); }}>
+            <Text style={[s.segText, type === t && s.segTextActive]}>{label}</Text></Pressable>))}
     </View>
-    <Text style={s.label}>ပမာဏ (ဥပမာ ၃ သောင်း / 50000)</Text>
-    <TextInput style={s.bigInput} value={amountText} onChangeText={setAmountText} />
-    {amount !== null && <Text>= {formatKyat(amount)} ကျပ် {lakhLabel(amount)}</Text>}
+    <View style={s.card}>
+      <Text style={[s.bigNum, { textAlign: 'center',
+        color: type === 'income' ? th.green2 : type === 'expense' ? th.red : th.text }]}>
+        {amount ? formatKyat(amount) : '0'} ကျပ်</Text>
+      {!!amount && <Text style={[s.dim, { textAlign: 'center' }]}>{lakhLabel(amount)}</Text>}
+    </View>
     <View style={s.chipRow}>
       {[1000, 5000, 10000, 50000].map((n) => (
-        <Pressable key={n} style={s.chip} onPress={() => setAmountText(String(n))}>
-          <Text>{formatKyat(n)}</Text></Pressable>))}
+        <Pressable key={n} style={s.chip} onPress={() => setDigits(String(amount + n))}>
+          <Text style={s.chipText}>+{formatKyat(n)}</Text></Pressable>))}
+      <Pressable style={s.chip} onPress={() => setDigits('')}>
+        <Text style={s.chipText}>ရှင်းမည်</Text></Pressable>
+    </View>
+    <Text style={s.label}>လုပ်ငန်း</Text>
+    <View style={s.chipRow}>
+      {(['shop', 'car', 'personal'] as Unit[]).map((u) => (
+        <Pressable key={u} style={chip(unit === u)} onPress={() => setUnit(u)}>
+          <Text style={chipText(unit === u)}>{UNIT_LABEL[u]}</Text></Pressable>))}
     </View>
     <Text style={s.label}>{type === 'transfer' ? 'ဘယ်အိတ်က' : 'အိတ်'}</Text>
-    <View style={s.chipRow}>{activeWallets.map((w) => (
-      <Pressable key={w.id} style={[s.chip, (walletId ?? activeWallets[0]?.id) === w.id && s.chipActive]}
-        onPress={() => setWalletId(w.id)}><Text>{w.name}</Text></Pressable>))}</View>
+    <View style={s.chipRow}>{activeWallets.map((w) => {
+      const active = (walletId ?? activeWallets[0]?.id) === w.id;
+      return (<Pressable key={w.id} style={chip(active)} onPress={() => setWalletId(w.id)}>
+        <Text style={chipText(active)}>{w.name}</Text></Pressable>); })}</View>
     {type === 'transfer' ? (<>
       <Text style={s.label}>ဘယ်အိတ်ကို</Text>
       <View style={s.chipRow}>{activeWallets.map((w) => (
-        <Pressable key={w.id} style={[s.chip, toWalletId === w.id && s.chipActive]}
-          onPress={() => setToWalletId(w.id)}><Text>{w.name}</Text></Pressable>))}</View>
+        <Pressable key={w.id} style={chip(toWalletId === w.id)} onPress={() => setToWalletId(w.id)}>
+          <Text style={chipText(toWalletId === w.id)}>{w.name}</Text></Pressable>))}</View>
       <Text style={s.label}>လွှဲခ (fee, မရှိရင် ဗလာ)</Text>
-      <TextInput style={s.input} value={feeText} onChangeText={setFeeText} />
+      <TextInput style={s.input} value={feeText} onChangeText={setFeeText} keyboardType="number-pad" />
     </>) : (<>
       <Text style={s.label}>အမျိုးအစား</Text>
       <View style={s.chipRow}>{activeCats.map((c) => (
-        <Pressable key={c.id} style={[s.chip, categoryId === c.id && s.chipActive]}
-          onPress={() => setCategoryId(c.id)}><Text>{c.name}</Text></Pressable>))}</View>
+        <Pressable key={c.id} style={chip(categoryId === c.id)} onPress={() => setCategoryId(c.id)}>
+          <Text style={chipText(categoryId === c.id)}>{c.name}</Text></Pressable>))}</View>
     </>)}
+    <View style={s.keypad}>
+      {['1', '2', '3', '4', '5', '6', '7', '8', '9', '000', '0', '⌫'].map((k) => (
+        <Pressable key={k} style={s.key} onPress={() => press(k)}>
+          <Text style={s.keyText}>{k}</Text></Pressable>))}
+    </View>
     <Text style={s.label}>နေ့စွဲ (YYYY-MM-DD)</Text>
     <TextInput style={s.input} value={date} onChangeText={setDate} />
     <Text style={s.label}>မှတ်ချက်</Text>
-    <TextInput style={s.input} value={note} onChangeText={setNote} />
+    <TextInput style={s.input} value={note} onChangeText={setNote} placeholderTextColor={th.muted} />
     {!!err && <Text style={s.err}>{err}</Text>}
     <Pressable style={s.btn} onPress={() => save()} disabled={saving}>
       <Text style={s.btnText}>{saving ? 'သိမ်းနေပါတယ်…' : 'သိမ်းမည်'}</Text></Pressable>
   </ScrollView>);
 }
 
-function SettingsScreen({ wallets, cats, reload }:
-  { wallets: Wallet[]; cats: Category[]; reload: () => Promise<void> }) {
+function Donut({ ctx, s, rows, total, kind }:
+  { ctx: Ctx; s: Styles; rows: { total: number }[]; total: number; kind: string }) {
+  const { th } = ctx;
+  const dots = 72; const size = 220; const r = 92; const dot = 13;
+  const colors: string[] = [];
+  if (total > 0) {
+    let acc = 0;
+    rows.forEach((row, i) => {
+      const n = Math.round((row.total / total) * dots);
+      for (let j = 0; j < n && colors.length < dots; j++) colors.push(th.donut[i % th.donut.length]);
+      acc += n;
+    });
+    while (colors.length < dots) colors.push(th.donut[(rows.length - 1) % th.donut.length] ?? th.border);
+  }
+  return (<View style={[s.card, { alignItems: 'center' }]}>
+    <View style={{ width: size, height: size }}>
+      {Array.from({ length: dots }, (_, i) => {
+        const a = (i / dots) * Math.PI * 2 - Math.PI / 2;
+        return (<View key={i} style={{ position: 'absolute', width: dot, height: dot,
+          borderRadius: dot / 2, backgroundColor: total > 0 ? colors[i] : th.border,
+          left: size / 2 + r * Math.cos(a) - dot / 2,
+          top: size / 2 + r * Math.sin(a) - dot / 2 }} />);
+      })}
+      <View style={s.donutCenter}>
+        <Text style={s.dim}>{kind === 'income' ? 'ဝင်ငွေ' : 'ထွက်ငွေ'} စုစုပေါင်း</Text>
+        <Text style={s.bigNum2}>{formatKyat(total)}</Text>
+        <Text style={s.dim}>ကျပ်</Text>
+      </View>
+    </View>
+  </View>);
+}
+
+function Report({ ctx, s }: { ctx: Ctx; s: Styles }) {
+  const { th, cats, txs, month, unit } = ctx;
+  const [view, setView] = useState<'cat' | 'monthly' | 'calendar'>('cat');
+  const [kind, setKind] = useState<'income' | 'expense'>('expense');
+  const rows = useMemo(() => compareCategories(txs, cats, month, kind, unit),
+    [txs, cats, month, kind, unit]);
+  const total = rows.reduce((sum, r) => sum + r.total, 0);
+  const series = useMemo(() => monthlySeries(txs, month, 6, unit), [txs, month, unit]);
+  const daily = useMemo(() => dailyTotals(txs, month, unit), [txs, month, unit]);
+  const catName = (id: number | null) => cats.find((c) => c.id === id)?.name ?? '—';
+  const maxBar = Math.max(1, ...series.flatMap((x) => [x.income, x.expense]));
+  const [y, m] = month.split('-').map(Number);
+  const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const firstDow = new Date(Date.UTC(y, m - 1, 1)).getUTCDay();
+  const maxDay = Math.max(1, ...[...daily.values()].map((d) => d.expense));
+  return (<ScrollView contentContainerStyle={s.pad}>
+    <Text style={s.title}>အစီရင်ခံ</Text>
+    <MonthSwitch ctx={ctx} s={s} />
+    <UnitSwitch ctx={ctx} s={s} />
+    <View style={s.segRow}>
+      {([['cat', 'အမျိုးအစား'], ['monthly', 'လအလိုက်'], ['calendar', 'ပြက္ခဒိန်']] as const)
+        .map(([v, label]) => (
+          <Pressable key={v} style={[s.seg, view === v && s.segActive]} onPress={() => setView(v)}>
+            <Text style={[s.segText, view === v && s.segTextActive]}>{label}</Text></Pressable>))}
+    </View>
+    {view === 'cat' && (<>
+      <View style={s.segRow}>
+        {([['expense', 'ထွက်ငွေ'], ['income', 'ဝင်ငွေ']] as const).map(([k, label]) => (
+          <Pressable key={k} style={[s.seg, kind === k && s.segActive]} onPress={() => setKind(k)}>
+            <Text style={[s.segText, kind === k && s.segTextActive]}>{label}</Text></Pressable>))}
+      </View>
+      <Donut ctx={ctx} s={s} rows={rows} total={total} kind={kind} />
+      {rows.length === 0 && <Text style={s.dim}>စာရင်း မရှိသေးပါ</Text>}
+      {rows.map((r, i) => {
+        const pctShare = total > 0 ? Math.round((r.total / total) * 100) : 0;
+        const color = th.donut[i % th.donut.length];
+        return (<Pressable key={String(r.categoryId)} style={s.listCardCol}
+          onPress={() => ctx.goList(r.categoryId)}>
+          <View style={s.listCardInner}>
+            <View style={[s.dot, { backgroundColor: color }]} />
+            <Text style={[s.rowText, { flex: 1 }]}>{catName(r.categoryId)}</Text>
+            {r.pct !== null && (<Text style={{ color: (kind === 'expense') === (r.pct > 0) ? th.red : th.green2 }}>
+              {r.pct > 0 ? '+' : ''}{r.pct}% </Text>)}
+            <Text style={s.rowText}>{formatKyat(r.total)} </Text>
+            <Text style={{ color, fontWeight: '700' }}>{pctShare}%</Text>
+          </View>
+          <View style={s.barTrack}>
+            <View style={[s.barFill, { width: `${pctShare}%`,
+              backgroundColor: r.overBudget ? th.red : color }]} />
+            {r.budget > 0 && total > 0 && (<View style={[s.budgetMark,
+              { left: `${Math.min(100, (r.budget / Math.max(total, r.total)) * 100)}%` }]} />)}
+          </View>
+          {r.budget > 0 && (<Text style={[s.dim, r.overBudget && { color: th.red }]}>
+            ဘတ်ဂျက် {formatKyat(r.budget)}{r.overBudget ? ' — ကျော်နေပြီ' : ''}</Text>)}
+        </Pressable>);
+      })}
+      <Text style={s.dim}>အမျိုးအစား နှိပ်ရင် အဲဒီ စာရင်းတွေ ပြမယ်။ % က ပြီးခဲ့တဲ့လနဲ့ ယှဉ်ထားတာ။</Text>
+    </>)}
+    {view === 'monthly' && (<View style={s.card}>
+      <Text style={s.h2}>၆ လ ဝင်ငွေ / ထွက်ငွေ</Text>
+      <View style={s.barsRow}>
+        {series.map((x) => (
+          <View key={x.month} style={s.barCol}>
+            <View style={s.barPair}>
+              <View style={[s.vBar, { height: 8 + (x.income / maxBar) * 120, backgroundColor: th.green }]} />
+              <View style={[s.vBar, { height: 8 + (x.expense / maxBar) * 120, backgroundColor: th.red }]} />
+            </View>
+            <Text style={s.dim}>{Number(x.month.slice(5, 7))}လ</Text>
+            <Text style={{ color: x.net >= 0 ? th.green2 : th.red, fontSize: 11 }}>
+              {x.net >= 0 ? '+' : ''}{Math.round(x.net / 1000)}k</Text>
+          </View>))}
+      </View>
+      <Text style={s.dim}>အစိမ်း ဝင်ငွေ · အနီ ထွက်ငွေ · အောက်က ကျန် (ထောင်ကျပ်)</Text>
+    </View>)}
+    {view === 'calendar' && (<View style={s.card}>
+      <Text style={s.h2}>{monthLabel(month)} — နေ့အလိုက် ထွက်ငွေ</Text>
+      <View style={s.calGrid}>
+        {Array.from({ length: firstDow }, (_, i) => <View key={`e${i}`} style={s.calCell} />)}
+        {Array.from({ length: daysInMonth }, (_, i) => {
+          const d = `${month}-${String(i + 1).padStart(2, '0')}`;
+          const exp = daily.get(d)?.expense ?? 0;
+          const alpha = exp > 0 ? 0.25 + 0.75 * (exp / maxDay) : 0;
+          return (<View key={d} style={[s.calCell, exp > 0 &&
+            { backgroundColor: th.red, opacity: alpha }]}>
+            <Text style={{ color: exp > 0 ? '#fff' : th.muted, fontSize: 12 }}>{i + 1}</Text>
+          </View>);
+        })}
+      </View>
+      <Text style={s.dim}>အနီ ရင့်လေ အဲဒီနေ့ ထွက်ငွေ များလေ။</Text>
+    </View>)}
+  </ScrollView>);
+}
+
+function Settings({ ctx, s, dark, bioOn, setDark, setBio }:
+  { ctx: Ctx; s: Styles; dark: boolean; bioOn: boolean;
+    setDark: (d: boolean) => void; setBio: (b: boolean) => void }) {
+  const { th, wallets, cats, reload } = ctx;
   const [msg, setMsg] = useState('');
+  const [open, setOpen] = useState<string | null>(null);
+  const [name, setName] = useState('ကိုထက်');
+  const [newPin, setNewPin] = useState('');
   const [newWallet, setNewWallet] = useState('');
   const [newCat, setNewCat] = useState('');
   const [catKind, setCatKind] = useState<'income' | 'expense'>('expense');
+  const [budgets, setBudgets] = useState<Record<number, string>>({});
   const [progress, setProgress] = useState<number | null>(null);
+  useEffect(() => { getMeta('account_name').then((v) => { if (v) setName(v); }); }, []);
 
   async function doUpdate() {
     setMsg('Update စစ်နေပါတယ်…');
@@ -271,67 +589,214 @@ function SettingsScreen({ wallets, cats, reload }:
         await reload();
       } }]);
   }
+  const toggle = (k: string) => setOpen(open === k ? null : k);
+  const Row = ({ icon, color, label, sub, k, right }:
+    { icon: string; color: string; label: string; sub?: string; k?: string;
+      right?: React.ReactNode }) => (
+    <Pressable style={s.setRow} onPress={k ? () => toggle(k) : undefined}>
+      <View style={[s.setIcon, { backgroundColor: color }]}>
+        <Text style={{ color: '#fff', fontWeight: '700' }}>{icon}</Text></View>
+      <View style={{ flex: 1 }}><Text style={s.rowText}>{label}</Text>
+        {!!sub && <Text style={s.dim}>{sub}</Text>}</View>
+      {right ?? <Text style={s.dim}>›</Text>}
+    </Pressable>);
 
   return (<ScrollView contentContainerStyle={s.pad}>
-    <Text style={s.h}>Backup</Text>
-    <Pressable style={s.btn} onPress={() => exportBackupFile().catch(() => setMsg('မအောင်မြင်ပါ'))}>
-      <Text style={s.btnText}>Backup ဖိုင် ထုတ်မည် (share)</Text></Pressable>
-    <Pressable style={s.btn} onPress={doImport}><Text style={s.btnText}>Backup ပြန်သွင်းမည်</Text></Pressable>
-    <Text style={s.h}>အိတ်အသစ်</Text>
-    <TextInput style={s.input} value={newWallet} onChangeText={setNewWallet} placeholder="အိတ်နာမည်" />
-    <Pressable style={s.btn} onPress={async () => {
-      if (!newWallet.trim()) return;
-      await addWallet({ ownerId: DEFAULT_OWNER_ID, name: newWallet.trim(), type: 'other',
-        currency: 'MMK', openingBalance: 0, openingDate: todayYangon(), archived: false,
-        sort: wallets.length });
-      setNewWallet(''); await reload();
-    }}><Text style={s.btnText}>အိတ် ထည့်မည်</Text></Pressable>
-    {wallets.filter((w) => !w.archived).map((w) => (
-      <Pressable key={w.id} style={s.rowBox} onLongPress={async () => { await archiveWallet(w.id); await reload(); }}>
-        <Text>{w.name} (ကြာကြာနှိပ်ရင် ပိတ်မည်)</Text></Pressable>))}
-    <Text style={s.h}>အမျိုးအစားအသစ်</Text>
-    <View style={s.chipRow}>
-      {([['expense', 'ထွက်ငွေ'], ['income', 'ဝင်ငွေ']] as const).map(([k, label]) => (
-        <Pressable key={k} style={[s.chip, catKind === k && s.chipActive]}
-          onPress={() => setCatKind(k)}><Text>{label}</Text></Pressable>))}
+    <Text style={s.title}>ဆက်တင်</Text>
+    <Text style={s.h}>အကောင့်</Text>
+    <View style={s.card}>
+      <Row icon="◎" color="#8A7BD8" label={name} sub="ကိုယ်ပိုင် အကောင့်" k="name" />
+      {open === 'name' && (<View style={s.subPanel}>
+        <TextInput style={s.input} value={name} onChangeText={setName} />
+        <Pressable style={s.btn} onPress={async () => {
+          await setMeta('account_name', name.trim() || 'ကိုထက်'); setMsg('အမည် သိမ်းပြီး');
+        }}><Text style={s.btnText}>အမည် သိမ်းမည်</Text></Pressable></View>)}
     </View>
-    <TextInput style={s.input} value={newCat} onChangeText={setNewCat} placeholder="အမျိုးအစား နာမည်" />
-    <Pressable style={s.btn} onPress={async () => {
-      if (!newCat.trim()) return;
-      await addCategory({ ownerId: DEFAULT_OWNER_ID, name: newCat.trim(), kind: catKind,
-        icon: null, color: null, archived: false, sort: cats.length });
-      setNewCat(''); await reload();
-    }}><Text style={s.btnText}>အမျိုးအစား ထည့်မည်</Text></Pressable>
-    {cats.filter((c) => !c.archived).map((c) => (
-      <Pressable key={c.id} style={s.rowBox} onLongPress={async () => { await archiveCategory(c.id); await reload(); }}>
-        <Text>{c.kind === 'income' ? 'ဝင်' : 'ထွက်'} · {c.name} (ကြာကြာနှိပ်ရင် ပိတ်မည်)</Text></Pressable>))}
-    <Text style={s.h}>Update</Text>
-    <Text>လက်ရှိ version {VERSION}</Text>
-    {progress !== null && <Text>Download {progress}%</Text>}
-    <Pressable style={s.btn} onPress={doUpdate}><Text style={s.btnText}>Update စစ်မည်</Text></Pressable>
-    {!!msg && <Text>{msg}</Text>}
-    <Text style={s.dim}>Data ဖုန်းထဲမှာပဲ ရှိပါတယ်။ Analytics မပါ။ Update စစ်ချိန်ပဲ အင်တာနက် သုံးပါတယ်။</Text>
+    <Text style={s.h}>လုံခြုံရေး</Text>
+    <View style={s.card}>
+      <Row icon="#" color={th.red} label="PIN ပြောင်းရန်" sub="ဖွင့်ထားသည်" k="pin" />
+      {open === 'pin' && (<View style={s.subPanel}>
+        <TextInput style={s.input} value={newPin} onChangeText={setNewPin}
+          keyboardType="number-pad" secureTextEntry maxLength={6} placeholder="PIN အသစ် ၄–၆ လုံး"
+          placeholderTextColor={th.muted} />
+        <Pressable style={s.btn} onPress={async () => {
+          if (!/^\d{4,6}$/.test(newPin)) { setMsg('PIN ၄–၆ လုံး ရိုက်ပါ'); return; }
+          await setPin(newPin); setNewPin(''); setMsg('PIN ပြောင်းပြီး');
+        }}><Text style={s.btnText}>PIN ပြောင်းမည်</Text></Pressable></View>)}
+      <Row icon="◎" color={th.green} label="Fingerprint" sub={bioOn ? 'ဖွင့်ထားသည်' : 'ပိတ်ထားသည်'}
+        right={<Switch value={bioOn} onValueChange={setBio} trackColor={{ true: th.green }} />} />
+    </View>
+    <Text style={s.h}>အသွင်အပြင်</Text>
+    <View style={s.card}>
+      <Row icon="☾" color="#C9AE72" label="အမှောင် / အလင်း" sub={dark ? 'အမှောင်' : 'အလင်း'}
+        right={<Switch value={dark} onValueChange={setDark} trackColor={{ true: th.green }} />} />
+    </View>
+    <Text style={s.h}>Data</Text>
+    <View style={s.card}>
+      <Row icon="☁" color={th.green} label="Backup" sub="ဖိုင် ထုတ် / ပြန်သွင်း" k="backup" />
+      {open === 'backup' && (<View style={s.subPanel}>
+        <Pressable style={s.btn} onPress={() => exportBackupFile().catch(() => setMsg('မအောင်မြင်ပါ'))}>
+          <Text style={s.btnText}>Backup ဖိုင် ထုတ်မည် (share)</Text></Pressable>
+        <Pressable style={s.btn} onPress={doImport}>
+          <Text style={s.btnText}>Backup ပြန်သွင်းမည်</Text></Pressable></View>)}
+      <Row icon="▣" color="#6E87A8" label="အိတ်များ"
+        sub={`${wallets.filter((w) => !w.archived).length} အိတ်`} k="wallets" />
+      {open === 'wallets' && (<View style={s.subPanel}>
+        <TextInput style={s.input} value={newWallet} onChangeText={setNewWallet}
+          placeholder="အိတ်နာမည်" placeholderTextColor={th.muted} />
+        <Pressable style={s.btn} onPress={async () => {
+          if (!newWallet.trim()) return;
+          await addWallet({ ownerId: DEFAULT_OWNER_ID, name: newWallet.trim(), type: 'other',
+            currency: 'MMK', openingBalance: 0, openingDate: todayYangon(), archived: false,
+            sort: wallets.length });
+          setNewWallet(''); await reload();
+        }}><Text style={s.btnText}>အိတ် ထည့်မည်</Text></Pressable>
+        {wallets.filter((w) => !w.archived).map((w) => (
+          <Pressable key={w.id} style={s.listCard}
+            onLongPress={async () => { await archiveWallet(w.id); await reload(); }}>
+            <Text style={s.rowText}>{w.name} (ကြာကြာနှိပ်ရင် ပိတ်မည်)</Text></Pressable>))}
+      </View>)}
+      <Row icon="◆" color="#B98F96" label="အမျိုးအစားများ"
+        sub={`${cats.filter((c) => !c.archived).length} မျိုး`} k="cats" />
+      {open === 'cats' && (<View style={s.subPanel}>
+        <View style={s.chipRow}>
+          {([['expense', 'ထွက်ငွေ'], ['income', 'ဝင်ငွေ']] as const).map(([k, label]) => (
+            <Pressable key={k} style={[s.chip, catKind === k && s.chipActive]}
+              onPress={() => setCatKind(k)}>
+              <Text style={[s.chipText, catKind === k && s.chipTextActive]}>{label}</Text></Pressable>))}
+        </View>
+        <TextInput style={s.input} value={newCat} onChangeText={setNewCat}
+          placeholder="အမျိုးအစား နာမည်" placeholderTextColor={th.muted} />
+        <Pressable style={s.btn} onPress={async () => {
+          if (!newCat.trim()) return;
+          await addCategory({ ownerId: DEFAULT_OWNER_ID, name: newCat.trim(), kind: catKind,
+            icon: null, color: null, budget: 0, archived: false, sort: cats.length });
+          setNewCat(''); await reload();
+        }}><Text style={s.btnText}>အမျိုးအစား ထည့်မည်</Text></Pressable>
+        {cats.filter((c) => !c.archived).map((c) => (
+          <View key={c.id} style={s.listCardCol}>
+            <Pressable onLongPress={async () => { await archiveCategory(c.id); await reload(); }}>
+              <Text style={s.rowText}>{c.kind === 'income' ? 'ဝင်' : 'ထွက်'} · {c.name}
+                {c.budget > 0 ? ` · ဘတ်ဂျက် ${formatKyat(c.budget)}` : ''} (ကြာကြာနှိပ်ရင် ပိတ်မည်)</Text>
+            </Pressable>
+            {c.kind === 'expense' && (<View style={s.budgetRow}>
+              <TextInput style={[s.input, { flex: 1 }]} keyboardType="number-pad"
+                placeholder="လစဉ် ဘတ်ဂျက် (0 = မရှိ)" placeholderTextColor={th.muted}
+                value={budgets[c.id] ?? (c.budget ? String(c.budget) : '')}
+                onChangeText={(v) => setBudgets({ ...budgets, [c.id]: v })} />
+              <Pressable style={s.smallBtn} onPress={async () => {
+                const n = Number(budgets[c.id] ?? c.budget);
+                if (!Number.isSafeInteger(n) || n < 0) { setMsg('ဘတ်ဂျက် မှားနေပါတယ်'); return; }
+                await setCategoryBudget(c.id, n); await reload(); setMsg('ဘတ်ဂျက် သိမ်းပြီး');
+              }}><Text style={s.btnText}>သိမ်း</Text></Pressable>
+            </View>)}
+          </View>))}
+      </View>)}
+    </View>
+    <Text style={s.h}>အကြောင်း</Text>
+    <View style={s.card}>
+      <Row icon="i" color={th.muted} label="App အကြောင်း" sub={`v${VERSION}`} k="about" />
+      {open === 'about' && (<View style={s.subPanel}>
+        {progress !== null && <Text style={s.rowText}>Download {progress}%</Text>}
+        <Pressable style={s.btn} onPress={doUpdate}>
+          <Text style={s.btnText}>Update စစ်မည်</Text></Pressable>
+        <Text style={s.dim}>Data ဖုန်းထဲမှာပဲ ရှိပါတယ်။ Analytics မပါ။
+          Update စစ်ချိန်ပဲ အင်တာနက် သုံးပါတယ်။</Text>
+      </View>)}
+    </View>
+    {!!msg && <Text style={s.rowText}>{msg}</Text>}
   </ScrollView>);
 }
 
-const s = StyleSheet.create({
-  flex: { flex: 1 }, pad: { padding: 16, gap: 8 },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
-  header: { padding: 16, paddingTop: 48, backgroundColor: '#eef2ff' },
-  title: { fontSize: 22, fontWeight: '700' }, h: { fontSize: 17, fontWeight: '700', marginTop: 12 },
-  label: { fontWeight: '600', marginTop: 8 }, dim: { color: '#666' }, err: { color: '#b91c1c' },
-  input: { borderWidth: 1, borderColor: '#ccc', borderRadius: 8, padding: 12, fontSize: 16 },
-  bigInput: { borderWidth: 1, borderColor: '#6366f1', borderRadius: 8, padding: 14, fontSize: 24 },
-  pin: { borderWidth: 1, borderColor: '#ccc', borderRadius: 8, padding: 12, fontSize: 24,
-    width: 180, textAlign: 'center', letterSpacing: 8 },
-  btn: { backgroundColor: '#4338ca', borderRadius: 10, padding: 14, alignItems: 'center', marginTop: 8 },
-  btnText: { color: '#fff', fontWeight: '700', fontSize: 16 },
-  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: { borderWidth: 1, borderColor: '#a5b4fc', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8 },
-  chipActive: { backgroundColor: '#c7d2fe' },
-  row: { fontSize: 16, paddingVertical: 4 },
-  rowBox: { borderWidth: 1, borderColor: '#e5e7eb', borderRadius: 8, padding: 12, marginBottom: 8 },
-  tabs: { flexDirection: 'row', borderTopWidth: 1, borderColor: '#e5e7eb' },
-  tabBtn: { flex: 1, padding: 14, alignItems: 'center' },
-  tabActive: { backgroundColor: '#e0e7ff' },
-});
+type Styles = ReturnType<typeof makeStyles>;
+function makeStyles(th: Theme) {
+  return StyleSheet.create({
+    flex: { flex: 1 },
+    pad: { padding: 16, paddingTop: 52, paddingBottom: 130, gap: 10 },
+    center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
+    title: { fontSize: 24, fontWeight: '700', color: th.text },
+    h: { fontSize: 17, fontWeight: '700', color: th.text, marginTop: 10 },
+    h2: { fontSize: 16, fontWeight: '700', color: th.text },
+    label: { fontWeight: '600', color: th.text, marginTop: 6 },
+    dim: { color: th.muted, fontSize: 13 }, err: { color: th.red },
+    rowText: { color: th.text, fontSize: 15 },
+    card: { backgroundColor: th.card, borderWidth: 1, borderColor: th.border,
+      borderRadius: 18, padding: 16, gap: 6 },
+    miniCard: { backgroundColor: th.card, borderWidth: 1, borderColor: th.border,
+      borderRadius: 16, padding: 12, gap: 4 },
+    row3: { flexDirection: 'row', gap: 10 },
+    bigNum: { fontSize: 34, fontWeight: '800', color: th.text },
+    bigNum2: { fontSize: 28, fontWeight: '800', color: th.text },
+    miniNum: { fontSize: 17, fontWeight: '700' },
+    listCard: { flexDirection: 'row', alignItems: 'center', gap: 10,
+      backgroundColor: th.card, borderWidth: 1, borderColor: th.border,
+      borderRadius: 14, padding: 13 },
+    listCardCol: { backgroundColor: th.card, borderWidth: 1, borderColor: th.border,
+      borderRadius: 14, padding: 13, gap: 8 },
+    listCardInner: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    dot: { width: 14, height: 14, borderRadius: 7 },
+    input: { borderWidth: 1, borderColor: th.border, borderRadius: 12, padding: 12,
+      fontSize: 16, color: th.text, backgroundColor: th.card },
+    pin: { borderWidth: 1, borderColor: th.border, borderRadius: 12, padding: 12,
+      fontSize: 24, width: 190, textAlign: 'center', letterSpacing: 8, color: th.text,
+      backgroundColor: th.card },
+    btn: { backgroundColor: th.green, borderRadius: 14, padding: 15, alignItems: 'center' },
+    smallBtn: { backgroundColor: th.green, borderRadius: 12, paddingHorizontal: 16,
+      justifyContent: 'center' },
+    btnText: { color: '#fff', fontWeight: '700', fontSize: 15 },
+    segRow: { flexDirection: 'row', backgroundColor: th.card, borderWidth: 1,
+      borderColor: th.border, borderRadius: 999, padding: 4, gap: 4 },
+    seg: { flex: 1, borderRadius: 999, paddingVertical: 9, alignItems: 'center' },
+    segActive: { backgroundColor: th.green },
+    segText: { color: th.muted, fontWeight: '600' },
+    segTextActive: { color: '#fff' },
+    chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+    chip: { borderWidth: 1, borderColor: th.border, borderRadius: 999,
+      paddingHorizontal: 14, paddingVertical: 9, backgroundColor: th.card },
+    chipActive: { backgroundColor: th.green, borderColor: th.green },
+    chipText: { color: th.text }, chipTextActive: { color: '#fff', fontWeight: '700' },
+    chipActive2: { borderWidth: 1, borderColor: th.green, borderRadius: 12, padding: 10 },
+    monthRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+      backgroundColor: th.card, borderWidth: 1, borderColor: th.border, borderRadius: 14,
+      paddingHorizontal: 8, paddingVertical: 6 },
+    arrow: { paddingHorizontal: 14, paddingVertical: 4 },
+    arrowText: { color: th.text, fontSize: 22 },
+    monthText: { color: th.text, fontWeight: '700', fontSize: 16 },
+    dayHead: { flexDirection: 'row', justifyContent: 'space-between',
+      alignItems: 'center', marginTop: 8, marginBottom: 6 },
+    keypad: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
+    key: { width: '31.5%', backgroundColor: th.card, borderWidth: 1, borderColor: th.border,
+      borderRadius: 14, paddingVertical: 16, alignItems: 'center' },
+    keyText: { color: th.text, fontSize: 22, fontWeight: '600' },
+    donutCenter: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0,
+      alignItems: 'center', justifyContent: 'center' },
+    barTrack: { height: 8, borderRadius: 4, backgroundColor: th.border, overflow: 'visible' },
+    barFill: { height: 8, borderRadius: 4 },
+    budgetMark: { position: 'absolute', top: -3, width: 2, height: 14, backgroundColor: th.text },
+    barsRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-end',
+      paddingTop: 12 },
+    barCol: { alignItems: 'center', gap: 4, flex: 1 },
+    barPair: { flexDirection: 'row', alignItems: 'flex-end', gap: 3, height: 132 },
+    vBar: { width: 14, borderRadius: 4 },
+    calGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingTop: 8 },
+    calCell: { width: '12.5%', aspectRatio: 1, borderRadius: 10, alignItems: 'center',
+      justifyContent: 'center', backgroundColor: th.bg },
+    setRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10 },
+    setIcon: { width: 40, height: 40, borderRadius: 12, alignItems: 'center',
+      justifyContent: 'center' },
+    subPanel: { gap: 10, paddingVertical: 10 },
+    budgetRow: { flexDirection: 'row', gap: 8 },
+    tabBar: { position: 'absolute', left: 14, right: 14, bottom: 18, flexDirection: 'row',
+      backgroundColor: th.card, borderWidth: 1, borderColor: th.border, borderRadius: 26,
+      paddingHorizontal: 8, paddingTop: 10, paddingBottom: 8,
+      shadowColor: '#000', shadowOpacity: 0.35, shadowRadius: 16, elevation: 10 },
+    tabBtn: { flex: 1, alignItems: 'center', gap: 2 },
+    tabIcon: { fontSize: 21 }, tabLabel: { fontSize: 11, fontWeight: '600' },
+    tabDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: th.green2, marginTop: 2 },
+    fabWrap: { flex: 1, alignItems: 'center', gap: 2 },
+    fab: { width: 56, height: 56, borderRadius: 28, backgroundColor: th.green,
+      alignItems: 'center', justifyContent: 'center', marginTop: -30,
+      borderWidth: 3, borderColor: th.bg, elevation: 8 },
+    fabText: { color: '#fff', fontSize: 30, fontWeight: '700', lineHeight: 32 },
+  });
+}

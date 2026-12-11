@@ -1,5 +1,7 @@
 export type TxType = 'income' | 'expense' | 'transfer';
 export type CategoryKind = 'income' | 'expense';
+export type Unit = 'shop' | 'car' | 'personal';
+export type UnitFilter = Unit | 'all';
 export type WalletType = 'cash' | 'kpay' | 'wave' | 'bank' | 'other';
 
 export interface Wallet {
@@ -9,13 +11,13 @@ export interface Wallet {
 }
 export interface Category {
   id: number; ownerId: string; name: string; kind: CategoryKind;
-  icon: string | null; color: string | null; archived: boolean;
+  icon: string | null; color: string | null; budget: number; archived: boolean;
   sort: number; createdAt: number;
 }
 export interface Transaction {
   id: number; ownerId: string; type: TxType; amount: number;
   walletId: number; toWalletId: number | null; categoryId: number | null;
-  fee: number; date: string; note: string | null; payee: string | null;
+  fee: number; unit: Unit; date: string; note: string | null; payee: string | null;
   photo: string | null; source: string; sourceRef: string | null;
   createdAt: number; updatedAt: number; deletedAt: number | null;
 }

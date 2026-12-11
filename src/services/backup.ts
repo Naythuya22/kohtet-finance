@@ -19,6 +19,8 @@ export function parseBackup(json: string): BackupPayload | null {
     for (const t of p.transactions) {
       if (!Number.isSafeInteger(t.amount) || t.amount <= 0) return null;
     }
+    for (const t of p.transactions) if (!t.unit) t.unit = 'personal';
+    for (const c of p.categories) if (typeof c.budget !== 'number') c.budget = 0;
     return p;
   } catch { return null; }
 }

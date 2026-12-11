@@ -1,7 +1,7 @@
 import * as SQLite from 'expo-sqlite';
 import { DEFAULT_OWNER_ID, type Category, type Transaction, type Wallet } from '../domain/types';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
 export async function getDb(): Promise<SQLite.SQLiteDatabase> {
@@ -25,7 +25,7 @@ async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
       created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS categories (
       id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL DEFAULT '${DEFAULT_OWNER_ID}',
-      name TEXT NOT NULL, kind TEXT NOT NULL, icon TEXT, color TEXT,
+      name TEXT NOT NULL, kind TEXT NOT NULL, icon TEXT, color TEXT, budget INTEGER NOT NULL DEFAULT 0,
       archived INTEGER NOT NULL DEFAULT 0, sort INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS transactions (
@@ -34,7 +34,7 @@ async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
       wallet_id INTEGER NOT NULL REFERENCES wallets(id),
       to_wallet_id INTEGER REFERENCES wallets(id),
       category_id INTEGER REFERENCES categories(id),
-      fee INTEGER NOT NULL DEFAULT 0, date TEXT NOT NULL,
+      fee INTEGER NOT NULL DEFAULT 0, unit TEXT NOT NULL DEFAULT 'personal', date TEXT NOT NULL,
       note TEXT, payee TEXT, photo TEXT,
       source TEXT NOT NULL DEFAULT 'manual', source_ref TEXT,
       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER);
@@ -54,7 +54,14 @@ async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
       debt_id INTEGER NOT NULL REFERENCES debts(id), transaction_id INTEGER,
       amount INTEGER NOT NULL, date TEXT NOT NULL);
   `);
-  await db.runAsync("INSERT OR IGNORE INTO meta(key,value) VALUES('schema_version',?)", String(SCHEMA_VERSION));
+  // v2: business unit + category budget (existing v0.1.0 installs)
+  const txCols = await db.getAllAsync<Row>('PRAGMA table_info(transactions)');
+  if (!txCols.some((c) => c.name === 'unit'))
+    await db.execAsync("ALTER TABLE transactions ADD COLUMN unit TEXT NOT NULL DEFAULT 'personal'");
+  const catCols = await db.getAllAsync<Row>('PRAGMA table_info(categories)');
+  if (!catCols.some((c) => c.name === 'budget'))
+    await db.execAsync('ALTER TABLE categories ADD COLUMN budget INTEGER NOT NULL DEFAULT 0');
+  await db.runAsync("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(SCHEMA_VERSION));
 }
 
 type Row = Record<string, unknown>;
@@ -64,12 +71,13 @@ const toWallet = (r: Row): Wallet => ({ id: r.id as number, ownerId: r.owner_id 
   archived: !!r.archived, sort: r.sort as number, createdAt: r.created_at as number });
 const toCategory = (r: Row): Category => ({ id: r.id as number, ownerId: r.owner_id as string,
   name: r.name as string, kind: r.kind as Category['kind'], icon: r.icon as string | null,
-  color: r.color as string | null, archived: !!r.archived, sort: r.sort as number,
+  color: r.color as string | null, budget: (r.budget as number) ?? 0, archived: !!r.archived, sort: r.sort as number,
   createdAt: r.created_at as number });
 const toTx = (r: Row): Transaction => ({ id: r.id as number, ownerId: r.owner_id as string,
   type: r.type as Transaction['type'], amount: r.amount as number,
   walletId: r.wallet_id as number, toWalletId: r.to_wallet_id as number | null,
-  categoryId: r.category_id as number | null, fee: r.fee as number, date: r.date as string,
+  categoryId: r.category_id as number | null, fee: r.fee as number,
+  unit: ((r.unit as string) ?? 'personal') as Transaction['unit'], date: r.date as string,
   note: r.note as string | null, payee: r.payee as string | null, photo: r.photo as string | null,
   source: r.source as string, sourceRef: r.source_ref as string | null,
   createdAt: r.created_at as number, updatedAt: r.updated_at as number,
@@ -98,8 +106,8 @@ export async function addWallet(w: Omit<Wallet, 'id' | 'createdAt'>): Promise<nu
 export async function addCategory(c: Omit<Category, 'id' | 'createdAt'>): Promise<number> {
   const db = await getDb();
   const r = await db.runAsync(
-    'INSERT INTO categories(owner_id,name,kind,icon,color,archived,sort,created_at) VALUES(?,?,?,?,?,?,?,?)',
-    c.ownerId, c.name, c.kind, c.icon, c.color, c.archived ? 1 : 0, c.sort, Date.now());
+    'INSERT INTO categories(owner_id,name,kind,icon,color,budget,archived,sort,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
+    c.ownerId, c.name, c.kind, c.icon, c.color, c.budget ?? 0, c.archived ? 1 : 0, c.sort, Date.now());
   return r.lastInsertRowId;
 }
 export async function archiveWallet(id: number): Promise<void> {
@@ -111,9 +119,9 @@ export async function archiveCategory(id: number): Promise<void> {
 export async function addTransaction(t: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt' | 'deletedAt'>): Promise<number> {
   const db = await getDb(); const now = Date.now();
   const r = await db.runAsync(
-    `INSERT INTO transactions(owner_id,type,amount,wallet_id,to_wallet_id,category_id,fee,date,note,payee,photo,source,source_ref,created_at,updated_at)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    t.ownerId, t.type, t.amount, t.walletId, t.toWalletId, t.categoryId, t.fee, t.date,
+    `INSERT INTO transactions(owner_id,type,amount,wallet_id,to_wallet_id,category_id,fee,unit,date,note,payee,photo,source,source_ref,created_at,updated_at)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    t.ownerId, t.type, t.amount, t.walletId, t.toWalletId, t.categoryId, t.fee, t.unit ?? 'personal', t.date,
     t.note, t.payee, t.photo, t.source, t.sourceRef, now, now);
   return r.lastInsertRowId;
 }
@@ -147,12 +155,17 @@ export async function replaceAll(data: { wallets: Wallet[]; categories: Category
       'INSERT INTO wallets(id,owner_id,name,type,currency,opening_balance,opening_date,archived,sort,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
       w.id, w.ownerId, w.name, w.type, w.currency, w.openingBalance, w.openingDate, w.archived ? 1 : 0, w.sort, w.createdAt);
     for (const c of data.categories) await db.runAsync(
-      'INSERT INTO categories(id,owner_id,name,kind,icon,color,archived,sort,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
-      c.id, c.ownerId, c.name, c.kind, c.icon, c.color, c.archived ? 1 : 0, c.sort, c.createdAt);
+      'INSERT INTO categories(id,owner_id,name,kind,icon,color,budget,archived,sort,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+      c.id, c.ownerId, c.name, c.kind, c.icon, c.color, c.budget ?? 0, c.archived ? 1 : 0, c.sort, c.createdAt);
     for (const t of data.transactions) await db.runAsync(
-      `INSERT INTO transactions(id,owner_id,type,amount,wallet_id,to_wallet_id,category_id,fee,date,note,payee,photo,source,source_ref,created_at,updated_at,deleted_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      t.id, t.ownerId, t.type, t.amount, t.walletId, t.toWalletId, t.categoryId, t.fee, t.date,
+      `INSERT INTO transactions(id,owner_id,type,amount,wallet_id,to_wallet_id,category_id,fee,unit,date,note,payee,photo,source,source_ref,created_at,updated_at,deleted_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      t.id, t.ownerId, t.type, t.amount, t.walletId, t.toWalletId, t.categoryId, t.fee, t.unit ?? 'personal', t.date,
       t.note, t.payee, t.photo, t.source, t.sourceRef, t.createdAt, t.updatedAt, t.deletedAt);
   });
+}
+
+export async function setCategoryBudget(id: number, budget: number): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('UPDATE categories SET budget=? WHERE id=?', budget, id);
 }
