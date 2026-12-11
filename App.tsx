@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import {
+  Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Switch,
+  Text, TextInput, View,
+} from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
@@ -23,7 +26,7 @@ import { exportBackupFile, importBackupJson, maybeDailySnapshot } from './src/se
 import { checkForUpdate } from './src/services/updater';
 import { downloadAndInstall } from './src/services/updateDownload';
 
-const VERSION = Constants.expoConfig?.version ?? '0.2.0';
+const VERSION = Constants.expoConfig?.version ?? '0.2.1';
 const DEFAULT_WALLETS = [
   { name: 'လက်ငွေ', type: 'cash' as const }, { name: 'KPay', type: 'kpay' as const },
   { name: 'Wave', type: 'wave' as const }, { name: 'ဘဏ်', type: 'bank' as const }];
@@ -340,10 +343,8 @@ function AddScreen({ ctx, s, onDone }: { ctx: Ctx; s: Styles; onDone: () => void
   const amount = digits ? Number(digits) : 0;
   const activeWallets = wallets.filter((w) => !w.archived);
   const activeCats = cats.filter((c) => !c.archived && c.kind === type);
-  const press = (k: string) => {
-    if (k === '⌫') setDigits(digits.slice(0, -1));
-    else if (digits.length < 12) setDigits((digits + k).replace(/^0+(?=\d)/, ''));
-  };
+  const onAmount = (v: string) =>
+    setDigits(v.replace(/[^0-9]/g, '').slice(0, 12).replace(/^0+(?=\d)/, ''));
   async function save(force = false) {
     if (saving) return;
     const fee = feeText.trim() ? parseAmount(feeText) : 0;
@@ -365,7 +366,9 @@ function AddScreen({ ctx, s, onDone }: { ctx: Ctx; s: Styles; onDone: () => void
   }
   const chip = (active: boolean) => [s.chip, active && s.chipActive];
   const chipText = (active: boolean) => [s.chipText, active && s.chipTextActive];
-  return (<ScrollView contentContainerStyle={s.pad}>
+  return (<KeyboardAvoidingView style={s.flex}
+    behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+    <ScrollView contentContainerStyle={s.pad} keyboardShouldPersistTaps="handled">
     <Text style={s.title}>ထည့်ရန်</Text>
     <View style={s.segRow}>
       {([['expense', 'ထွက်ငွေ'], ['income', 'ဝင်ငွေ'], ['transfer', 'အိတ်လွှဲ']] as [TxType, string][])
@@ -373,19 +376,6 @@ function AddScreen({ ctx, s, onDone }: { ctx: Ctx; s: Styles; onDone: () => void
           <Pressable key={t} style={[s.seg, type === t && s.segActive]}
             onPress={() => { setType(t); setCategoryId(null); }}>
             <Text style={[s.segText, type === t && s.segTextActive]}>{label}</Text></Pressable>))}
-    </View>
-    <View style={s.card}>
-      <Text style={[s.bigNum, { textAlign: 'center',
-        color: type === 'income' ? th.green2 : type === 'expense' ? th.red : th.text }]}>
-        {amount ? formatKyat(amount) : '0'} ကျပ်</Text>
-      {!!amount && <Text style={[s.dim, { textAlign: 'center' }]}>{lakhLabel(amount)}</Text>}
-    </View>
-    <View style={s.chipRow}>
-      {[1000, 5000, 10000, 50000].map((n) => (
-        <Pressable key={n} style={s.chip} onPress={() => setDigits(String(amount + n))}>
-          <Text style={s.chipText}>+{formatKyat(n)}</Text></Pressable>))}
-      <Pressable style={s.chip} onPress={() => setDigits('')}>
-        <Text style={s.chipText}>ရှင်းမည်</Text></Pressable>
     </View>
     <Text style={s.label}>လုပ်ငန်း</Text>
     <View style={s.chipRow}>
@@ -411,19 +401,32 @@ function AddScreen({ ctx, s, onDone }: { ctx: Ctx; s: Styles; onDone: () => void
         <Pressable key={c.id} style={chip(categoryId === c.id)} onPress={() => setCategoryId(c.id)}>
           <Text style={chipText(categoryId === c.id)}>{c.name}</Text></Pressable>))}</View>
     </>)}
-    <View style={s.keypad}>
-      {['1', '2', '3', '4', '5', '6', '7', '8', '9', '000', '0', '⌫'].map((k) => (
-        <Pressable key={k} style={s.key} onPress={() => press(k)}>
-          <Text style={s.keyText}>{k}</Text></Pressable>))}
+    <Text style={s.label}>ပမာဏ (နှိပ်ပြီး ရိုက်ပါ)</Text>
+    <View style={s.card}>
+      <TextInput style={[s.bigNum, s.amountInput,
+        { color: type === 'income' ? th.green2 : type === 'expense' ? th.red : th.text }]}
+        value={amount ? formatKyat(amount) : ''} onChangeText={onAmount}
+        keyboardType="numeric" returnKeyType="done" placeholder="0 ကျပ်"
+        placeholderTextColor={th.muted} maxLength={15} />
+      {!!amount && <Text style={[s.dim, { textAlign: 'center' }]}>
+        {formatKyat(amount)} ကျပ် · {lakhLabel(amount)}</Text>}
     </View>
-    <Text style={s.label}>နေ့စွဲ (YYYY-MM-DD)</Text>
-    <TextInput style={s.input} value={date} onChangeText={setDate} />
+    <View style={s.chipRow}>
+      {[1000, 5000, 10000, 50000].map((n) => (
+        <Pressable key={n} style={s.chip} onPress={() => setDigits(String(amount + n))}>
+          <Text style={s.chipText}>+{formatKyat(n)}</Text></Pressable>))}
+      <Pressable style={s.chip} onPress={() => setDigits('')}>
+        <Text style={s.chipText}>ရှင်းမည်</Text></Pressable>
+    </View>
     <Text style={s.label}>မှတ်ချက်</Text>
     <TextInput style={s.input} value={note} onChangeText={setNote} placeholderTextColor={th.muted} />
+    <Text style={s.label}>နေ့စွဲ (YYYY-MM-DD)</Text>
+    <TextInput style={s.input} value={date} onChangeText={setDate} />
     {!!err && <Text style={s.err}>{err}</Text>}
     <Pressable style={s.btn} onPress={() => save()} disabled={saving}>
       <Text style={s.btnText}>{saving ? 'သိမ်းနေပါတယ်…' : 'သိမ်းမည်'}</Text></Pressable>
-  </ScrollView>);
+    </ScrollView>
+  </KeyboardAvoidingView>);
 }
 
 function Donut({ ctx, s, rows, total, kind }:
@@ -764,10 +767,7 @@ function makeStyles(th: Theme) {
     monthText: { color: th.text, fontWeight: '700', fontSize: 16 },
     dayHead: { flexDirection: 'row', justifyContent: 'space-between',
       alignItems: 'center', marginTop: 8, marginBottom: 6 },
-    keypad: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
-    key: { width: '31.5%', backgroundColor: th.card, borderWidth: 1, borderColor: th.border,
-      borderRadius: 14, paddingVertical: 16, alignItems: 'center' },
-    keyText: { color: th.text, fontSize: 22, fontWeight: '600' },
+    amountInput: { textAlign: 'center', paddingVertical: 6 },
     donutCenter: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0,
       alignItems: 'center', justifyContent: 'center' },
     barTrack: { height: 8, borderRadius: 4, backgroundColor: th.border, overflow: 'visible' },
