@@ -1,4 +1,4 @@
-import type { Category, Debt, DebtPayment, Recurring, Transaction, Unit, UnitFilter, Wallet } from './types';
+import type { Category, Debt, DebtDirection, DebtPayment, Recurring, Transaction, TxType, Unit, UnitFilter, Wallet } from './types';
 
 const live = (t: Transaction) => t.deletedAt === null;
 
@@ -181,4 +181,29 @@ export function dueRecurring(list: Recurring[], existingRefs: Set<string>, today
     if (date <= today && !existingRefs.has(ref)) out.push({ rec, date, ref });
   }
   return out;
+}
+
+/** Debt categories in the entry screen link to a debt record. */
+export function debtDirectionForCategory(categoryName: string | null | undefined,
+  type: TxType): DebtDirection | null {
+  if (type === 'expense' && categoryName === 'အကြွေးဆပ်') return 'i_owe';
+  if (type === 'income' && categoryName === 'အကြွေးရ') return 'owe_me';
+  return null;
+}
+export interface EntryDebtPlan { debtId: number; amount: number }
+/**
+ * Plan the debt_payment created when saving from the entry screen.
+ * Returns null for non-debt categories; an error string when the link
+ * cannot be made (no debt chosen, wrong direction, amount over remaining).
+ */
+export function planEntryDebtPayment(categoryName: string | null | undefined, type: TxType,
+  amount: number, debt: Debt | null, payments: DebtPayment[],
+  txs: Transaction[]): EntryDebtPlan | string | null {
+  const dir = debtDirectionForCategory(categoryName, type);
+  if (!dir) return null;
+  if (!debt || debt.archived) return 'debt-required';
+  if (debt.direction !== dir) return 'debt-direction';
+  if (!Number.isSafeInteger(amount) || amount <= 0) return 'amount';
+  if (amount > debtRemaining(debt, payments, txs)) return 'debt-over-remaining';
+  return { debtId: debt.id, amount };
 }

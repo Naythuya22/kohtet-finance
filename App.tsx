@@ -7,6 +7,7 @@ import { StatusBar } from 'expo-status-bar';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import Constants from 'expo-constants';
+import Svg, { Circle } from 'react-native-svg';
 import {
   addCategory, addDebt, addDebtPayment, addRecurring, addTransaction, addWallet,
   archiveCategory, archiveDebt, archiveWallet, deleteRecurring,
@@ -16,7 +17,8 @@ import {
 } from './src/data/db';
 import {
   budgetRows, compareCategories, dailyTotals, debtRemaining, debtTotals, dueRecurring,
-  findDuplicate, monthSummary, monthlySeries, shiftMonth, todayYangon, unitProfits,
+  debtDirectionForCategory, findDuplicate, monthSummary, monthlySeries,
+  planEntryDebtPayment, shiftMonth, todayYangon, unitProfits,
   validateTx, walletBalance, weaknesses,
 } from './src/domain/finance';
 import { formatKyat, lakhLabel, parseAmount } from './src/domain/money';
@@ -29,7 +31,7 @@ import { exportBackupFile, importBackupJson, maybeDailySnapshot } from './src/se
 import { checkForUpdate } from './src/services/updater';
 import { downloadAndInstall } from './src/services/updateDownload';
 
-const VERSION = Constants.expoConfig?.version ?? '0.3.0';
+const VERSION = Constants.expoConfig?.version ?? '0.3.1';
 const DEFAULT_WALLETS = [
   { name: 'လက်ငွေ', type: 'cash' as const }, { name: 'KPay', type: 'kpay' as const },
   { name: 'Wave', type: 'wave' as const }, { name: 'ဘဏ်', type: 'bank' as const }];
@@ -50,13 +52,18 @@ const monthLabel = (m: string) => `${MONTH_MY[Number(m.slice(5, 7)) - 1]} ${m.sl
 interface Theme {
   dark: boolean; bg: string; card: string; border: string; green: string;
   green2: string; red: string; text: string; muted: string; donut: string[];
+  donutIncome: string[]; donutExpense: string[];
 }
 const DARK: Theme = { dark: true, bg: '#0B1210', card: '#131E1A', border: '#24382F',
   green: '#2FA36B', green2: '#4CC38A', red: '#E06C60', text: '#EDF5F0', muted: '#93A89B',
-  donut: ['#2FA36B', '#D95F52', '#7E97B8', '#D3BE93', '#8A9A8B', '#B98F96', '#6E87A8'] };
+  donut: ['#2FA36B', '#D95F52', '#7E97B8', '#D3BE93', '#8A9A8B', '#B98F96', '#6E87A8'],
+  donutIncome: ['#2FA36B', '#4CC38A', '#7FB069', '#A7C957', '#40916C', '#74C69D', '#95D5B2'],
+  donutExpense: ['#D95F52', '#E06C60', '#C94F42', '#E88B7D', '#B23A48', '#F0A868', '#D98C8C'] };
 const LIGHT: Theme = { dark: false, bg: '#F4F7F4', card: '#FFFFFF', border: '#DCE6DE',
   green: '#1E8A57', green2: '#177A4C', red: '#C94F42', text: '#14231B', muted: '#5C7064',
-  donut: ['#1E8A57', '#D95F52', '#6E87A8', '#C9AE72', '#7E8F80', '#A87A82', '#5E7A9A'] };
+  donut: ['#1E8A57', '#D95F52', '#6E87A8', '#C9AE72', '#7E8F80', '#A87A82', '#5E7A9A'],
+  donutIncome: ['#1E8A57', '#2FA36B', '#40916C', '#74A12E', '#177A4C', '#5DA271', '#8FBC94'],
+  donutExpense: ['#C94F42', '#D95F52', '#B23A48', '#E07A5F', '#A93E3E', '#D98C5F', '#C97B84'] };
 
 type Tab = 'home' | 'list' | 'add' | 'report' | 'settings';
 type Overlay = 'debts' | 'budget' | 'recurring' | null;
@@ -274,14 +281,16 @@ function Home({ ctx, s }: { ctx: Ctx; s: Styles }) {
       <Text style={s.bigNum}>{formatKyat(total)} ကျပ်</Text>
       <Text style={s.dim}>{monthLabel(month)} · {unit === 'all' ? 'အားလုံး' : UNIT_LABEL[unit]}</Text>
     </View>
-    <View style={s.row3}>
-      <View style={[s.miniCard, { flex: 1 }]}><Text style={s.dim}>ဝင်ငွေ</Text>
-        <Text style={[s.miniNum, { color: th.green2 }]}>{formatKyat(summary.income)}</Text></View>
-      <View style={[s.miniCard, { flex: 1 }]}><Text style={s.dim}>ထွက်ငွေ</Text>
-        <Text style={[s.miniNum, { color: th.red }]}>{formatKyat(summary.expense)}</Text></View>
-      <View style={[s.miniCard, { flex: 1 }]}><Text style={s.dim}>ကျန်</Text>
-        <Text style={[s.miniNum, { color: summary.net >= 0 ? th.green2 : th.red }]}>
-          {summary.net >= 0 ? '+' : ''}{formatKyat(summary.net)}</Text></View>
+    <View style={s.card}>
+      {([['ဝင်ငွေ', summary.income, th.green2, false],
+        ['ထွက်ငွေ', summary.expense, th.red, false],
+        ['ကျန်', summary.net, summary.net >= 0 ? th.green2 : th.red, true]] as
+        [string, number, string, boolean][]).map(([label, value, color, signed], i) => (
+        <View key={label} style={[s.summaryRow, i > 0 && s.summaryRowBorder]}>
+          <Text style={s.rowText}>{label}</Text>
+          <Text style={[s.summaryNum, { color }]}>
+            {signed && value >= 0 ? '+' : ''}{formatKyat(value)} ကျပ်</Text>
+        </View>))}
     </View>
     {(() => { const dt = debtTotals(ctx.debts, ctx.payments, txs);
       const over = budgetRows(txs, cats, month).filter((r) => r.over).length;
@@ -308,15 +317,19 @@ function Home({ ctx, s }: { ctx: Ctx; s: Styles }) {
           {catName(w.categoryId)} ဒီလ {formatKyat(w.total)} — ပြီးခဲ့တဲ့လထက် +{w.pct}% တက်နေတယ်
           (ဝင်ငွေ သိသိသာသာ မတက်ပါ)</Text>))}
     </View>)}
+    {unit === 'all' && (<>
     <Text style={s.h}>လုပ်ငန်းအလိုက် အမြတ်</Text>
     {profits.map((p) => (
-      <View key={p.unit} style={s.listCard}>
-        <View style={[s.dot, { backgroundColor: p.unit === 'shop' ? th.green : p.unit === 'car' ? '#7E97B8' : '#D3BE93' }]} />
-        <Text style={[s.rowText, { flex: 1 }]}>{UNIT_LABEL[p.unit]}</Text>
-        <Text style={s.dim}>ဝင် {formatKyat(p.income)} · ထွက် {formatKyat(p.expense)}  </Text>
-        <Text style={[s.rowText, { color: p.net >= 0 ? th.green2 : th.red }]}>
-          {p.net >= 0 ? '+' : ''}{formatKyat(p.net)}</Text>
+      <View key={p.unit} style={s.card}>
+        <View style={s.listCardInner}>
+          <View style={[s.dot, { backgroundColor: p.unit === 'shop' ? th.green : p.unit === 'car' ? '#7E97B8' : '#D3BE93' }]} />
+          <Text style={s.h2}>{UNIT_LABEL[p.unit]}</Text>
+        </View>
+        <Text style={[s.bigNum2, { color: p.net >= 0 ? th.green2 : th.red }]}>
+          {p.net >= 0 ? '+' : ''}{formatKyat(p.net)} ကျပ်</Text>
+        <Text style={s.dim}>ဝင်ငွေ {formatKyat(p.income)} · ထွက်ငွေ {formatKyat(p.expense)}</Text>
       </View>))}
+    </>)}
     <Text style={s.h}>အိတ်များ</Text>
     {wallets.filter((w) => !w.archived).map((w, i) => (
       <View key={w.id} style={s.listCard}>
@@ -374,7 +387,7 @@ function ListScreen({ ctx, s, catFilter, clearCat }:
             <View style={[s.dot, { backgroundColor: t.type === 'income' ? th.green :
               t.type === 'expense' ? th.red : th.muted }]} />
             <View style={{ flex: 1 }}>
-              <Text style={s.rowText}>{t.type === 'transfer' ? 'အိတ်လွှဲ' : catName(t.categoryId)}</Text>
+              <Text style={s.rowText}>{t.type === 'transfer' ? 'ကိုယ့်အိတ်လွှဲ' : catName(t.categoryId)}</Text>
               <Text style={s.dim}>{walletName(t.walletId)}
                 {t.type === 'transfer' ? ` → ${walletName(t.toWalletId ?? 0)}` : ''}
                 {' · '}{UNIT_LABEL[t.unit ?? 'personal']}{t.note ? ` · ${t.note}` : ''}</Text>
@@ -390,7 +403,7 @@ function ListScreen({ ctx, s, catFilter, clearCat }:
 }
 
 function AddScreen({ ctx, s, onDone }: { ctx: Ctx; s: Styles; onDone: () => void }) {
-  const { th, wallets, cats, txs } = ctx;
+  const { th, wallets, cats, txs, debts, payments } = ctx;
   const [type, setType] = useState<TxType>('expense');
   const [digits, setDigits] = useState('');
   const [feeText, setFeeText] = useState('');
@@ -398,6 +411,7 @@ function AddScreen({ ctx, s, onDone }: { ctx: Ctx; s: Styles; onDone: () => void
   const [walletId, setWalletId] = useState<number | null>(null);
   const [toWalletId, setToWalletId] = useState<number | null>(null);
   const [categoryId, setCategoryId] = useState<number | null>(null);
+  const [debtId, setDebtId] = useState<number | null>(null);
   const [note, setNote] = useState('');
   const [date, setDate] = useState(todayYangon());
   const [saving, setSaving] = useState(false);
@@ -405,25 +419,47 @@ function AddScreen({ ctx, s, onDone }: { ctx: Ctx; s: Styles; onDone: () => void
   const amount = digits ? Number(digits) : 0;
   const activeWallets = wallets.filter((w) => !w.archived);
   const activeCats = cats.filter((c) => !c.archived && c.kind === type);
+  const selectedCat = cats.find((c) => c.id === categoryId) ?? null;
+  const debtDir = debtDirectionForCategory(selectedCat?.name, type);
+  const eligibleDebts = debtDir ? debts.filter((d) => !d.archived &&
+    d.direction === debtDir && debtRemaining(d, payments, txs) > 0) : [];
+  const selectedDebt = eligibleDebts.find((d) => d.id === debtId) ?? null;
   const onAmount = (v: string) =>
     setDigits(v.replace(/[^0-9]/g, '').slice(0, 12).replace(/^0+(?=\d)/, ''));
   async function save(force = false) {
     if (saving) return;
     const fee = feeText.trim() ? parseAmount(feeText) : 0;
-    const cand = { ownerId: DEFAULT_OWNER_ID, type, amount,
+    const cand: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt' | 'deletedAt'> =
+      { ownerId: DEFAULT_OWNER_ID, type, amount,
       walletId: walletId ?? activeWallets[0]?.id ?? 0,
       toWalletId: type === 'transfer' ? toWalletId : null,
       categoryId: type === 'transfer' ? null : categoryId,
       fee: fee ?? -1, unit, date, note: note || null, payee: null, photo: null,
       source: 'manual', sourceRef: null };
     if (validateTx(cand) || fee === null) { setErr('အချက်အလက် စစ်ပါ (ပမာဏ/အိတ်/အမျိုးအစား)'); return; }
+    const plan = planEntryDebtPayment(selectedCat?.name, type, amount,
+      selectedDebt, payments, txs);
+    if (typeof plan === 'string') {
+      setErr(plan === 'debt-over-remaining' ? 'ပမာဏက အကြွေး ကျန်ငွေထက် ကျော်နေပါတယ်'
+        : 'ဘယ်သူ့ အကြွေးလဲ ရွေးပါ'); return;
+    }
+    if (plan && selectedDebt) {
+      cand.payee = selectedDebt.person;
+      cand.source = 'debt';
+      if (!cand.note) cand.note = `${selectedDebt.person} အကြွေး`;
+    }
     if (!force && findDuplicate(txs, cand, Date.now())) {
       Alert.alert('ထပ်နေနိုင်ပါတယ်', 'ဒီပမာဏ အခုလေးတင် ထည့်ထားပါတယ်။ ထပ်ထည့်မလား?', [
         { text: 'မထည့်ပါ' }, { text: 'ထည့်မည်', onPress: () => save(true) }]);
       return;
     }
     setSaving(true);
-    try { await addTransaction(cand); onDone(); }
+    try {
+      const txId = await addTransaction(cand);
+      if (plan) await addDebtPayment({ ownerId: DEFAULT_OWNER_ID, debtId: plan.debtId,
+        transactionId: txId, amount: plan.amount, date });
+      onDone();
+    }
     catch { setErr('သိမ်းလို့ မရပါ'); } finally { setSaving(false); }
   }
   const chip = (active: boolean) => [s.chip, active && s.chipActive];
@@ -433,12 +469,13 @@ function AddScreen({ ctx, s, onDone }: { ctx: Ctx; s: Styles; onDone: () => void
     <ScrollView contentContainerStyle={s.pad} keyboardShouldPersistTaps="handled">
     <Text style={s.title}>ထည့်ရန်</Text>
     <View style={s.segRow}>
-      {([['expense', 'ထွက်ငွေ'], ['income', 'ဝင်ငွေ'], ['transfer', 'အိတ်လွှဲ']] as [TxType, string][])
+      {([['expense', 'ငွေလွှဲ'], ['income', 'ငွေလက်ခံ'], ['transfer', 'ကိုယ့်အိတ်လွှဲ']] as [TxType, string][])
         .map(([t, label]) => (
           <Pressable key={t} style={[s.seg, type === t && s.segActive]}
-            onPress={() => { setType(t); setCategoryId(null); }}>
+            onPress={() => { setType(t); setCategoryId(null); setDebtId(null); }}>
             <Text style={[s.segText, type === t && s.segTextActive]}>{label}</Text></Pressable>))}
     </View>
+    <Text style={s.dim}>ငွေလွှဲ/ငွေလက်ခံ = စုစုပေါင်း ပြောင်းမယ် · ကိုယ့်အိတ်လွှဲ = ငွေ နေရာပဲ ပြောင်းမယ်</Text>
     <Text style={s.label}>လုပ်ငန်း</Text>
     <View style={s.chipRow}>
       {(['shop', 'car', 'personal'] as Unit[]).map((u) => (
@@ -460,8 +497,23 @@ function AddScreen({ ctx, s, onDone }: { ctx: Ctx; s: Styles; onDone: () => void
     </>) : (<>
       <Text style={s.label}>အမျိုးအစား</Text>
       <View style={s.chipRow}>{activeCats.map((c) => (
-        <Pressable key={c.id} style={chip(categoryId === c.id)} onPress={() => setCategoryId(c.id)}>
+        <Pressable key={c.id} style={chip(categoryId === c.id)}
+          onPress={() => { setCategoryId(c.id); setDebtId(null); }}>
           <Text style={chipText(categoryId === c.id)}>{c.name}</Text></Pressable>))}</View>
+      {debtDir && (<>
+        <Text style={s.label}>{debtDir === 'i_owe' ? 'ဘယ်သူ့ကို ဆပ်တာလဲ' : 'ဘယ်သူ့ဆီက ရတာလဲ'}</Text>
+        {eligibleDebts.length === 0
+          ? <Text style={s.dim}>အကြွေး စာရင်း မရှိသေးပါ — ပင်မက အကြွေး ကတ်မှာ အရင် ထည့်ပါနော်</Text>
+          : eligibleDebts.map((d) => {
+            const rem = debtRemaining(d, payments, txs);
+            const active = debtId === d.id;
+            return (<Pressable key={d.id} style={[s.listCard, active && { borderColor: th.green, borderWidth: 2 }]}
+              onPress={() => setDebtId(d.id)}>
+              <View style={[s.dot, { backgroundColor: debtDir === 'i_owe' ? th.red : th.green }]} />
+              <Text style={[s.rowText, { flex: 1 }]}>{d.person} · {UNIT_LABEL[d.unit]}</Text>
+              <Text style={s.rowText}>ကျန် {formatKyat(rem)}</Text>
+            </Pressable>); })}
+      </>)}
     </>)}
     <Text style={s.label}>ပမာဏ (နှိပ်ပြီး ရိုက်ပါ)</Text>
     <View style={s.card}>
@@ -494,26 +546,30 @@ function AddScreen({ ctx, s, onDone }: { ctx: Ctx; s: Styles; onDone: () => void
 function Donut({ ctx, s, rows, total, kind }:
   { ctx: Ctx; s: Styles; rows: { total: number }[]; total: number; kind: string }) {
   const { th } = ctx;
-  const dots = 72; const size = 220; const r = 92; const dot = 13;
-  const colors: string[] = [];
-  if (total > 0) {
-    let acc = 0;
-    rows.forEach((row, i) => {
-      const n = Math.round((row.total / total) * dots);
-      for (let j = 0; j < n && colors.length < dots; j++) colors.push(th.donut[i % th.donut.length]);
-      acc += n;
-    });
-    while (colors.length < dots) colors.push(th.donut[(rows.length - 1) % th.donut.length] ?? th.border);
-  }
+  const palette = kind === 'income' ? th.donutIncome : th.donutExpense;
+  const size = 230; const r = 88; const stroke = 30;
+  const circ = 2 * Math.PI * r;
+  let acc = 0;
+  const segments = total > 0 ? rows.map((row, i) => {
+    const frac = row.total / total;
+    const seg = { color: palette[i % palette.length], frac, start: acc };
+    acc += frac;
+    return seg;
+  }) : [];
   return (<View style={[s.card, { alignItems: 'center' }]}>
     <View style={{ width: size, height: size }}>
-      {Array.from({ length: dots }, (_, i) => {
-        const a = (i / dots) * Math.PI * 2 - Math.PI / 2;
-        return (<View key={i} style={{ position: 'absolute', width: dot, height: dot,
-          borderRadius: dot / 2, backgroundColor: total > 0 ? colors[i] : th.border,
-          left: size / 2 + r * Math.cos(a) - dot / 2,
-          top: size / 2 + r * Math.sin(a) - dot / 2 }} />);
-      })}
+      <Svg width={size} height={size}>
+        <Circle cx={size / 2} cy={size / 2} r={r} fill="none"
+          stroke={th.border} strokeWidth={stroke} />
+        {segments.map((seg, i) => {
+          const len = Math.max(0, seg.frac * circ - (segments.length > 1 ? 3 : 0));
+          return (<Circle key={i} cx={size / 2} cy={size / 2} r={r} fill="none"
+            stroke={seg.color} strokeWidth={stroke}
+            strokeDasharray={`${len} ${circ - len}`}
+            strokeDashoffset={-seg.start * circ}
+            transform={`rotate(-90 ${size / 2} ${size / 2})`} />);
+        })}
+      </Svg>
       <View style={s.donutCenter}>
         <Text style={s.dim}>{kind === 'income' ? 'ဝင်ငွေ' : 'ထွက်ငွေ'} စုစုပေါင်း</Text>
         <Text style={s.bigNum2}>{formatKyat(total)}</Text>
@@ -558,7 +614,8 @@ function Report({ ctx, s }: { ctx: Ctx; s: Styles }) {
       {rows.length === 0 && <Text style={s.dim}>စာရင်း မရှိသေးပါ</Text>}
       {rows.map((r, i) => {
         const pctShare = total > 0 ? Math.round((r.total / total) * 100) : 0;
-        const color = th.donut[i % th.donut.length];
+        const palette = kind === 'income' ? th.donutIncome : th.donutExpense;
+        const color = palette[i % palette.length];
         return (<Pressable key={String(r.categoryId)} style={s.listCardCol}
           onPress={() => ctx.goList(r.categoryId)}>
           <View style={s.listCardInner}>
@@ -1050,6 +1107,10 @@ function makeStyles(th: Theme) {
     miniCard: { backgroundColor: th.card, borderWidth: 1, borderColor: th.border,
       borderRadius: 16, padding: 12, gap: 4 },
     row3: { flexDirection: 'row', gap: 10 },
+    summaryRow: { flexDirection: 'row', justifyContent: 'space-between',
+      alignItems: 'center', paddingVertical: 8 },
+    summaryRowBorder: { borderTopWidth: 1, borderTopColor: th.border },
+    summaryNum: { fontSize: 20, fontWeight: '800' },
     bigNum: { fontSize: 34, fontWeight: '800', color: th.text },
     bigNum2: { fontSize: 28, fontWeight: '800', color: th.text },
     miniNum: { fontSize: 17, fontWeight: '700' },

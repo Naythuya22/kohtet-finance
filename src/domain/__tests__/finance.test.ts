@@ -1,4 +1,4 @@
-import { walletBalance, monthSummary, validateTx, findDuplicate, unitProfits, compareCategories, weaknesses, prevMonth, monthlySeries, dailyTotals, debtRemaining, debtTotals, budgetRows, dueRecurring, recurringRef } from '../finance';
+import { walletBalance, monthSummary, validateTx, findDuplicate, unitProfits, compareCategories, weaknesses, prevMonth, monthlySeries, dailyTotals, debtRemaining, debtTotals, debtDirectionForCategory, planEntryDebtPayment, budgetRows, dueRecurring, recurringRef } from '../finance';
 import type { Category, Debt, DebtPayment, Recurring, Transaction, Wallet } from '../types';
 const wallet = (id: number, opening = 0): Wallet => ({ id, ownerId: 'o', name: `w${id}`,
   type: 'cash', currency: 'MMK', openingBalance: opening, openingDate: '2026-12-01',
@@ -109,6 +109,25 @@ describe('debts', () => {
     expect(debtRemaining(d, [pay({}), pay({ id: 2, transactionId: 11, amount: 20000 })],
       [tx({ id: 10 }), tx({ id: 11, deletedAt: 5 })])).toBe(70000);
     expect(debtRemaining(d, [pay({ amount: 150000 })], [])).toBe(0);
+  });
+  it('entry-screen debt category links payment and reduces remaining', () => {
+    const d = debt({ principal: 5000000 });
+    expect(debtDirectionForCategory('အကြွေးဆပ်', 'expense')).toBe('i_owe');
+    expect(debtDirectionForCategory('အကြွေးရ', 'income')).toBe('owe_me');
+    expect(debtDirectionForCategory('အိမ်သုံး', 'expense')).toBeNull();
+    const plan = planEntryDebtPayment('အကြွေးဆပ်', 'expense', 2000000, d, [], []);
+    expect(plan).toEqual({ debtId: 1, amount: 2000000 });
+    if (typeof plan === 'object' && plan !== null) {
+      const linked = pay({ debtId: plan.debtId, transactionId: 99, amount: plan.amount });
+      expect(debtRemaining(d, [linked], [tx({ id: 99 })])).toBe(3000000);
+    }
+    expect(planEntryDebtPayment('အကြွေးဆပ်', 'expense', 1000, null, [], []))
+      .toBe('debt-required');
+    expect(planEntryDebtPayment('အကြွေးရ', 'income', 1000, d, [], []))
+      .toBe('debt-direction');
+    expect(planEntryDebtPayment('အကြွေးဆပ်', 'expense', 5000001, d, [], []))
+      .toBe('debt-over-remaining');
+    expect(planEntryDebtPayment('အိမ်သုံး', 'expense', 1000, null, [], [])).toBeNull();
   });
   it('totals by direction, archived/settled excluded', () => {
     const debts = [debt({}), debt({ id: 2, direction: 'owe_me', principal: 50000 }),
