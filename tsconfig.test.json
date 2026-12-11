@@ -1,0 +1,1 @@
+{"compilerOptions":{"esModuleInterop":true,"module":"commonjs","strict":true,"target":"ES2022","types":["jest","node"]},"include":["src"]}
