@@ -20,6 +20,7 @@ import {
   budgetRows, buildCsv, compareCategories, dailyTotals, debtRemaining, debtTotals, dueRecurring, goalProgress,
   debtDirectionForCategory, findDuplicate, monthSummary, monthlySeries,
   monthInsight, netWorth, netWorthSeries, planEntryDebtPayment, shiftMonth, todayYangon, unitProfits,
+  daySummary, normalizeDateInput, timeYangon,
   validateTx, walletBalance, weaknesses,
 } from './src/domain/finance';
 import { formatKyat, lakhLabel, parseAmount } from './src/domain/money';
@@ -36,6 +37,7 @@ import {
 } from './src/services/bridge';
 import { inboxSourceRef, parseInboxJson, resolveInboxEntry } from './src/domain/inbox';
 import { checkForUpdate } from './src/services/updater';
+import { cancelNightlySummary, scheduleNightlySummary } from './src/services/nightly';
 import { downloadAndInstall } from './src/services/updateDownload';
 
 const VERSION = Constants.expoConfig?.version ?? '0.3.1';
@@ -108,6 +110,7 @@ export default function App() {
   const [bioOn, setBioOn] = useState(true);
   const [pending, setPending] = useState<InboxFile[]>([]);
   const [pendingBusy, setPendingBusy] = useState(false);
+  const [nyiNotice, setNyiNotice] = useState(0);
   const th = dark ? DARK : LIGHT;
   const s = useMemo(() => makeStyles(th), [th]);
 
@@ -174,17 +177,32 @@ export default function App() {
     if (!locked && setupDone && !bridgeOpenedRef.current) {
       bridgeOpenedRef.current = true;
       scheduleBridgeAutoExport();
-      // Stage 4.3: pending ညီ drafts wait for owner confirm; drop dupes.
+      scheduleNightlySummary();
+      // v0.4.3: ညီ drafts auto-accept (owner trust decision); source=nyi
+      // signature + one-tap delete in list. Invalid files stay for reject.
       (async () => {
-        const [files, refs] = await Promise.all([readBridgeInbox(), listSourceRefs()]);
-        const fresh: InboxFile[] = [];
+        const [files, refs, ws, cs] = await Promise.all([readBridgeInbox(),
+          listSourceRefs(), listWallets(), listCategories()]);
+        const bad: InboxFile[] = [];
+        let accepted = 0;
         for (const f of files) {
           const parsed = parseInboxJson(f.text, todayYangon());
           if (parsed.ok && refs.has(inboxSourceRef(parsed.entry.id))) {
+            await deleteBridgeInboxFile(f.uri); continue;
+          }
+          const resolved = parsed.ok ? resolveInboxEntry(parsed.entry, ws, cs) : null;
+          if (resolved?.ok) {
+            await addTransaction(resolved.tx);
+            refs.add(inboxSourceRef(parsed.ok ? parsed.entry.id : ''));
             await deleteBridgeInboxFile(f.uri);
-          } else fresh.push(f);
+            accepted++;
+          } else bad.push(f);
         }
-        if (fresh.length) setPending(fresh);
+        if (accepted) {
+          await reload(); scheduleBridgeAutoExport(); scheduleNightlySummary();
+          setNyiNotice(accepted);
+        }
+        if (bad.length) setPending(bad);
       })().catch(() => undefined);
     }
   }, [locked, setupDone]);
@@ -263,7 +281,7 @@ export default function App() {
       {tab === 'list' && <ListScreen ctx={ctx} s={s} catFilter={listCat}
         clearCat={() => setListCat(null)} />}
       {tab === 'add' && <AddScreen ctx={ctx} s={s} onDone={async () => {
-        await reload(); setTab('home'); scheduleBridgeAutoExport();
+        await reload(); setTab('home'); scheduleBridgeAutoExport(); scheduleNightlySummary();
       }} />}
       {tab === 'report' && <Report ctx={ctx} s={s} />}
       {tab === 'settings' && <Settings ctx={ctx} s={s} dark={dark} bioOn={bioOn}
@@ -294,14 +312,14 @@ export default function App() {
         await deleteBridgeInboxFile(f.uri); await next(); setPendingBusy(false);
       };
       return (<View style={s.pendingWrap}><View style={s.card}>
-        <Text style={s.h2}>ညီ ပို့တဲ့ စာရင်း မူကြမ်း ({pending.length} ခု ကျန်)</Text>
+        <Text style={s.h2}>ညီ ပို့တာ ထည့်မရတဲ့ ဖိုင် ({pending.length} ခု)</Text>
         {e ? (<>
           <Text style={[s.bigNum2, { color: e.type === 'income' ? th.green2 : th.red }]}>
             {e.type === 'income' ? '+' : '−'}{formatKyat(e.amount)} ကျပ်</Text>
           <Text style={s.rowText}>{e.type === 'income' ? 'ဝင်ငွေ' : 'ထွက်ငွေ'} · {UNIT_LABEL[e.unit]} · {e.walletName} · {e.categoryName}</Text>
           <Text style={s.dim}>{e.date}{e.note ? ` · ${e.note}` : ''}</Text>
         </>) : <Text style={s.dim}>{f.name}</Text>}
-        {!!err && <Text style={s.err}>{err} — လက်ခံလို့ မရပါ၊ ပယ်လို့ပဲ ရပါတယ်</Text>}
+        {!!err && <Text style={s.err}>{err} — ပယ်လို့ပဲ ရပါတယ်</Text>}
         <View style={s.row3}>
           <Pressable style={[s.btn, { flex: 1, backgroundColor: th.red }]} onPress={reject}>
             <Text style={s.btnText}>ပယ်မည်</Text></Pressable>
@@ -310,6 +328,17 @@ export default function App() {
         </View>
       </View></View>);
     })()}
+    {nyiNotice > 0 && (<View style={s.pendingWrap}><View style={s.card}>
+      <Text style={s.rowText}>ညီ ထည့်တဲ့ စာရင်း {nyiNotice} ခု ဝင်ပြီ — စာရင်းထဲမှာ
+        "ညီ ထည့်တာ" လက်မှတ်နဲ့ ပြထားတယ်၊ မှားရင် ဖျက်လို့ရတယ်</Text>
+      <View style={s.row3}>
+        <Pressable style={[s.btn, { flex: 1 }]} onPress={() => setNyiNotice(0)}>
+          <Text style={s.btnText}>ရပြီ</Text></Pressable>
+        <Pressable style={[s.btn, { flex: 1 }]}
+          onPress={() => { setNyiNotice(0); setOverlay(null); setTab('list'); }}>
+          <Text style={s.btnText}>စာရင်း ကြည့်မည်</Text></Pressable>
+      </View>
+    </View></View>)}
     <View style={s.tabBar}>
       {tabs.map((t) => t.key === 'add' ? (
         <Pressable key={t.key} style={s.fabWrap} onPress={() => { setOverlay(null); setTab('add'); }}>
@@ -370,6 +399,16 @@ function Home({ ctx, s }: { ctx: Ctx; s: Styles }) {
             {signed && value >= 0 ? '+' : ''}{formatKyat(value)} ကျပ်</Text>
         </View>))}
     </View>
+    {(() => { const d = daySummary(txs, todayYangon());
+      return (<View style={s.card}>
+        <Text style={s.h2}>ဒီနေ့ အကျဉ်းချုပ်</Text>
+        <Text style={s.rowText}>ဝင်ငွေ <Text style={{ color: th.green2, fontWeight: '700' }}>
+          {formatKyat(d.income)}</Text> · ထွက်ငွေ <Text style={{ color: th.red, fontWeight: '700' }}>
+          {formatKyat(d.expense)}</Text> · ကျန် <Text style={{
+            color: d.net >= 0 ? th.green2 : th.red, fontWeight: '700' }}>
+          {d.net >= 0 ? '+' : ''}{formatKyat(d.net)} ကျပ်</Text></Text>
+        <Text style={s.dim}>ည ၉ နာရီမှာ ဒီအကျဉ်းချုပ် notification လာမယ်</Text>
+      </View>); })()}
     {(() => { const dt = debtTotals(ctx.debts, ctx.payments, txs);
       const over = budgetRows(txs, cats, month).filter((r) => r.over).length;
       return (<>
@@ -488,14 +527,27 @@ function ListScreen({ ctx, s, catFilter, clearCat }:
               t.type === 'expense' ? th.red : th.muted }]} />
             <View style={{ flex: 1 }}>
               <Text style={s.rowText}>{t.type === 'transfer' ? 'ကိုယ့်အိတ်လွှဲ' : catName(t.categoryId)}</Text>
-              <Text style={s.dim}>{walletName(t.walletId)}
+              <Text style={s.dim}>{timeYangon(t.createdAt)} · {walletName(t.walletId)}
                 {t.type === 'transfer' ? ` → ${walletName(t.toWalletId ?? 0)}` : ''}
-                {' · '}{UNIT_LABEL[t.unit ?? 'personal']}{t.note ? ` · ${t.note}` : ''}</Text>
+                {' · '}{UNIT_LABEL[t.unit ?? 'personal']}{t.note ? ` · ${t.note}` : ''}
+                {t.source === 'nyi' ? ' · ညီ ထည့်တာ' : ''}</Text>
             </View>
             <Text style={[s.rowText, { color: t.type === 'income' ? th.green2 :
               t.type === 'expense' ? th.red : th.muted }]}>
               {t.type === 'income' ? '+' : t.type === 'expense' ? '−' : ''}{formatKyat(t.amount)}
               {t.fee ? ` (fee ${formatKyat(t.fee)})` : ''}</Text>
+            {t.source === 'nyi' && (<Pressable style={s.nyiDel} onPress={() =>
+              Alert.alert('ဖျက်မလား', 'ညီ ထည့်ထားတဲ့ စာရင်းကို ဖျက်မှာလား', [
+                { text: 'မဖျက်ပါ' },
+                { text: 'ဖျက်မည်', onPress: async () => {
+                  await softDeleteTransaction(t.id); await reload();
+                  scheduleBridgeAutoExport(); scheduleNightlySummary();
+                  Alert.alert('ဖျက်ပြီး', '', [{ text: 'ပြန်ယူမည်',
+                    onPress: async () => { await undoDeleteTransaction(t.id); await reload(); } },
+                    { text: 'OK' }]);
+                } }])}>
+              <Text style={{ color: th.red, fontWeight: '700' }}>ဖျက်</Text>
+            </Pressable>)}
           </Pressable>))}
       </View>);
     })}
@@ -813,6 +865,8 @@ function Settings({ ctx, s, dark, bioOn, setDark, setBio }:
   const [bridgeAuto, setBridgeAutoState] = useState(false);
   const [bridgeLast, setBridgeLast] = useState<number | null>(null);
   const [bridgeBusy, setBridgeBusy] = useState(false);
+  const [nightlyOn, setNightlyOn] = useState(true);
+  useEffect(() => { getMeta('nightly_on').then((v) => setNightlyOn(v !== '0')); }, []);
   useEffect(() => { getMeta('account_name').then((v) => { if (v) setName(v); }); }, []);
   const refreshBridge = useCallback(async () => {
     const st = await getBridgeState();
@@ -1018,6 +1072,14 @@ function Settings({ ctx, s, dark, bioOn, setDark, setBio }:
             trackColor={{ true: th.green }} />} />
       </View>)}
     </View>
+    <View style={s.card}>
+      <Row icon="◔" color="#7E97B8" label="ညစဉ် အကျဉ်းချုပ်"
+        sub="ည ၉ နာရီ notification — ဒီနေ့ ဝင်/ထွက်/ကျန်"
+        right={<Switch value={nightlyOn} trackColor={{ true: th.green }}
+          onValueChange={async (v) => { setNightlyOn(v);
+            await setMeta('nightly_on', v ? '1' : '0');
+            if (v) scheduleNightlySummary(); else cancelNightlySummary(); }} />} />
+    </View>
     <Text style={s.h}>အကြောင်း</Text>
     <View style={s.card}>
       <Row icon="i" color={th.muted} label="App အကြောင်း" sub={`v${VERSION}`} k="about" />
@@ -1058,9 +1120,10 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
   async function add() {
     const amt = parseAmount(amountText);
     if (!person.trim() || amt === null || amt <= 0) { setMsg('နာမည်နဲ့ ပမာဏ စစ်ပါ'); return; }
-    if (due && !/^\d{4}-\d{2}-\d{2}$/.test(due)) { setMsg('ရက်စွဲ YYYY-MM-DD ပုံစံ ရိုက်ပါ'); return; }
+    const dueNorm = due.trim() ? normalizeDateInput(due) : null;
+    if (due.trim() && !dueNorm) { setMsg('ရက်စွဲ 2027-04-22 သို့မဟုတ် 2027/04/22 ပုံစံ ရိုက်ပါ'); return; }
     await addDebt({ ownerId: DEFAULT_OWNER_ID, person: person.trim(), direction: dir,
-      principal: amt, interestRateBp: 0, openedDate: today, dueDate: due || null,
+      principal: amt, interestRateBp: 0, openedDate: today, dueDate: dueNorm,
       unit, note: note || null, archived: false });
     setPerson(''); setAmountText(''); setDue(''); setNote(''); setMsg('အကြွေး ထည့်ပြီး');
     await reload();
@@ -1334,9 +1397,10 @@ function GoalsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
   async function add() {
     const target = parseAmount(targetText);
     if (!name.trim() || target === null || target <= 0) { setMsg('နာမည်နဲ့ ပန်းတိုင် ပမာဏ စစ်ပါ'); return; }
-    if (deadline && !/^\d{4}-\d{2}-\d{2}$/.test(deadline)) { setMsg('ရက်စွဲ YYYY-MM-DD ပုံစံ ရိုက်ပါ'); return; }
+    const dl = deadline.trim() ? normalizeDateInput(deadline) : null;
+    if (deadline.trim() && !dl) { setMsg('ရက်စွဲ 2027-04-22 သို့မဟုတ် 2027/04/22 ပုံစံ ရိုက်ပါ'); return; }
     await addGoal({ ownerId: DEFAULT_OWNER_ID, name: name.trim(), target,
-      deadline: deadline || null, note: note || null, archived: false });
+      deadline: dl, note: note || null, archived: false });
     setName(''); setTargetText(''); setDeadline(''); setNote(''); setMsg('ပန်းတိုင် ထည့်ပြီး');
     await reload();
   }
@@ -1379,12 +1443,16 @@ function GoalsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
           <Text style={s.dim}>ကြာကြာနှိပ်ရင် ပိတ်မည်</Text></Pressable>
       </View>); })}
     <Text style={s.h}>ပန်းတိုင် အသစ်</Text>
+    <Text style={s.label}>ပန်းတိုင် နာမည်</Text>
     <TextInput style={s.input} value={name} onChangeText={setName}
       placeholder="ပန်းတိုင် နာမည် (ဥပမာ ကား အသစ်)" placeholderTextColor={th.muted} />
+    <Text style={s.label}>ပန်းတိုင် ပမာဏ (ကျပ်)</Text>
     <TextInput style={s.input} value={targetText} onChangeText={setTargetText}
       keyboardType="numeric" placeholder="ပန်းတိုင် ပမာဏ" placeholderTextColor={th.muted} />
+    <Text style={s.label}>နောက်ဆုံးရက် (မရှိရင် ဗလာထား)</Text>
     <TextInput style={s.input} value={deadline} onChangeText={setDeadline}
-      placeholder="နောက်ဆုံးရက် YYYY-MM-DD (မရှိရင် ဗလာ)" placeholderTextColor={th.muted} />
+      placeholder="2027-04-22 သို့မဟုတ် 2027/04/22" placeholderTextColor={th.muted} />
+    <Text style={s.label}>မှတ်ချက်</Text>
     <TextInput style={s.input} value={note} onChangeText={setNote}
       placeholder="မှတ်ချက်" placeholderTextColor={th.muted} />
     {!!msg && <Text style={s.rowText}>{msg}</Text>}
@@ -1474,6 +1542,7 @@ function makeStyles(th: Theme) {
     subPanel: { gap: 10, paddingVertical: 10 },
     budgetRow: { flexDirection: 'row', gap: 8 },
     pendingWrap: { position: 'absolute', left: 14, right: 14, bottom: 110 },
+    nyiDel: { paddingHorizontal: 10, paddingVertical: 8 },
     tabBar: { position: 'absolute', left: 14, right: 14, bottom: 18, flexDirection: 'row',
       backgroundColor: th.card, borderWidth: 1, borderColor: th.border, borderRadius: 26,
       paddingHorizontal: 8, paddingTop: 10, paddingBottom: 8,

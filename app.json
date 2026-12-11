@@ -5,9 +5,10 @@
       "permissions": [
         "android.permission.REQUEST_INSTALL_PACKAGES",
         "android.permission.USE_BIOMETRIC",
-        "android.permission.USE_FINGERPRINT"
+        "android.permission.USE_FINGERPRINT",
+        "android.permission.POST_NOTIFICATIONS"
       ],
-      "versionCode": 9,
+      "versionCode": 10,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#23955C"
@@ -25,10 +26,11 @@
         {
           "faceIDPermission": "Allow $(PRODUCT_NAME) to use Face ID."
         }
-      ]
+      ],
+      "expo-notifications"
     ],
     "slug": "kohtet-finance",
     "userInterfaceStyle": "automatic",
-    "version": "0.4.2"
+    "version": "0.4.3"
   }
 }

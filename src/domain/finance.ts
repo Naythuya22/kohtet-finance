@@ -278,3 +278,32 @@ export function buildCsv(txs: Transaction[], wallets: Wallet[], cats: Category[]
       cName(t.categoryId), t.amount, t.fee, t.payee, t.note].map(csvCell).join(','));
   return '\ufeff' + [head.map(csvCell).join(','), ...rows].join('\r\n') + '\r\n';
 }
+
+export interface DaySummary { date: string; income: number; expense: number; net: number; count: number }
+/** Stage 4.4: one day's totals (transfers excluded, fee counts as expense). */
+export function daySummary(txs: Transaction[], date: string): DaySummary {
+  let income = 0, expense = 0, count = 0;
+  for (const t of txs) {
+    if (!live(t) || t.date !== date) continue;
+    count++;
+    if (t.type === 'income') income += t.amount;
+    else if (t.type === 'expense') expense += t.amount;
+    else expense += t.fee;
+  }
+  return { date, income, expense, net: income - expense, count };
+}
+
+/** Accept YYYY-MM-DD or YYYY/MM/DD (owner typed 2027/04/22); null if not a real date. */
+export function normalizeDateInput(raw: string): string | null {
+  const m = raw.trim().match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  if (!m) return null;
+  const iso = `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  const d = new Date(`${iso}T00:00:00Z`);
+  return Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== iso ? null : iso;
+}
+
+/** HH:MM in Yangon (UTC+6:30) from epoch ms — manual offset, tz-database proof. */
+export function timeYangon(epochMs: number): string {
+  const d = new Date(epochMs + 6.5 * 3600_000);
+  return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+}
