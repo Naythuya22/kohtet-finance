@@ -1,0 +1,88 @@
+import {
+  debtRemaining, goalProgress, monthSummary, netWorth, shiftMonth, unitProfits, walletBalance,
+} from './finance';
+import type {
+  Category, Debt, DebtPayment, Goal, GoalContribution, Transaction, Wallet,
+} from './types';
+
+/**
+ * Read-only snapshot for the ညီ bridge (Stage 4.1).
+ * Deliberately excludes: PIN/secrets, ownerId, photo paths, sourceRef,
+ * soft-deleted rows, archived wallets/goals, settled debts.
+ * Money stays integer kyat; balances are derived, never stored.
+ */
+export const SNAPSHOT_SCHEMA_VERSION = 1;
+export const SNAPSHOT_FILE_NAME = 'finance-snapshot.json';
+
+export interface SnapshotData {
+  wallets: Wallet[]; categories: Category[]; transactions: Transaction[];
+  debts: Debt[]; debtPayments: DebtPayment[];
+  goals: Goal[]; goalContributions: GoalContribution[];
+}
+
+export function buildSnapshot(data: SnapshotData, opts: { exportedAt: string; today: string }) {
+  const { wallets, categories, transactions: txs, debts, debtPayments, goals, goalContributions } = data;
+  const liveTxs = txs.filter((t) => t.deletedAt === null);
+  const walletName = (id: number | null) => wallets.find((w) => w.id === id)?.name ?? null;
+  const catName = (id: number | null) => categories.find((c) => c.id === id)?.name ?? null;
+  const currentMonth = opts.today.slice(0, 7);
+  const nw = netWorth(wallets, debts, debtPayments, txs);
+
+  return {
+    app: 'kohtet-finance',
+    kind: 'nyi-bridge-snapshot',
+    schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+    exportedAt: opts.exportedAt,
+    currency: 'MMK',
+    totals: {
+      walletsTotal: nw.walletsTotal,
+      receivable: nw.receivable,
+      payable: nw.payable,
+      netWorth: nw.total,
+    },
+    wallets: wallets.filter((w) => !w.archived).map((w) => ({
+      id: w.id, name: w.name, type: w.type, balance: walletBalance(w, txs),
+    })),
+    categories: categories.filter((c) => !c.archived).map((c) => ({
+      id: c.id, name: c.name, kind: c.kind, budget: c.budget,
+    })),
+    months: [0, 1, 2].map((back) => {
+      const month = shiftMonth(currentMonth, -back);
+      const s = monthSummary(txs, month);
+      return {
+        month, income: s.income, expense: s.expense, fees: s.fees, net: s.net,
+        byUnit: unitProfits(txs, month),
+        byCategory: s.byCategory.map((r) => ({
+          category: catName(r.categoryId), kind: r.kind, total: r.total,
+        })),
+      };
+    }),
+    debts: debts.filter((d) => !d.archived)
+      .map((d) => {
+        const remaining = debtRemaining(d, debtPayments, txs);
+        return {
+          id: d.id, person: d.person, direction: d.direction, unit: d.unit,
+          principal: d.principal, paid: d.principal - remaining, remaining,
+          openedDate: d.openedDate, dueDate: d.dueDate, note: d.note,
+        };
+      })
+      .filter((d) => d.remaining > 0),
+    goals: goals.filter((g) => !g.archived).map((g) => {
+      const p = goalProgress(g, goalContributions);
+      return {
+        id: g.id, name: g.name, target: g.target, saved: p.saved,
+        remaining: p.remaining, pct: p.pct, done: p.done, deadline: g.deadline,
+      };
+    }),
+    recentTransactions: liveTxs.slice()
+      .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id)
+      .slice(0, 100)
+      .map((t) => ({
+        id: t.id, date: t.date, type: t.type, unit: t.unit,
+        wallet: walletName(t.walletId), toWallet: walletName(t.toWalletId),
+        category: catName(t.categoryId), amount: t.amount, fee: t.fee,
+        payee: t.payee, note: t.note, source: t.source,
+      })),
+  };
+}
+export type FinanceSnapshot = ReturnType<typeof buildSnapshot>;

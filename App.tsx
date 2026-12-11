@@ -29,6 +29,10 @@ import {
 } from './src/domain/types';
 import { hasPin, setPin, tryBiometric, verifyPin } from './src/services/auth';
 import { exportBackupFile, importBackupJson, maybeDailySnapshot } from './src/services/backup';
+import {
+  bridgeDirLabel, exportSnapshotToBridge, getBridgeState, pickBridgeDirectory,
+  scheduleBridgeAutoExport, setBridgeAuto,
+} from './src/services/bridge';
 import { checkForUpdate } from './src/services/updater';
 import { downloadAndInstall } from './src/services/updateDownload';
 
@@ -160,6 +164,15 @@ export default function App() {
     if (pinExists && locked && bioOn) tryBiometric().then((ok) => { if (ok) setLocked(false); });
   }, [pinExists, locked, bioOn]);
 
+  // ညီ bridge auto-export once per app open, after unlock (never while locked).
+  const bridgeOpenedRef = useRef(false);
+  useEffect(() => {
+    if (!locked && setupDone && !bridgeOpenedRef.current) {
+      bridgeOpenedRef.current = true;
+      scheduleBridgeAutoExport();
+    }
+  }, [locked, setupDone]);
+
   async function submitPin() {
     if (!/^\d{4,6}$/.test(pinInput)) { setMsg('PIN ၄–၆ လုံး ရိုက်ပါ'); return; }
     if (!pinExists) { await setPin(pinInput); setPinExists(true); setLocked(false); }
@@ -233,7 +246,9 @@ export default function App() {
       {tab === 'home' && <Home ctx={ctx} s={s} />}
       {tab === 'list' && <ListScreen ctx={ctx} s={s} catFilter={listCat}
         clearCat={() => setListCat(null)} />}
-      {tab === 'add' && <AddScreen ctx={ctx} s={s} onDone={async () => { await reload(); setTab('home'); }} />}
+      {tab === 'add' && <AddScreen ctx={ctx} s={s} onDone={async () => {
+        await reload(); setTab('home'); scheduleBridgeAutoExport();
+      }} />}
       {tab === 'report' && <Report ctx={ctx} s={s} />}
       {tab === 'settings' && <Settings ctx={ctx} s={s} dark={dark} bioOn={bioOn}
         setDark={async (d) => { setDark(d); await setMeta('theme', d ? 'dark' : 'light'); }}
@@ -739,7 +754,47 @@ function Settings({ ctx, s, dark, bioOn, setDark, setBio }:
   const [catKind, setCatKind] = useState<'income' | 'expense'>('expense');
   const [budgets, setBudgets] = useState<Record<number, string>>({});
   const [progress, setProgress] = useState<number | null>(null);
+  const [bridgeDir, setBridgeDir] = useState<string | null>(null);
+  const [bridgeAuto, setBridgeAutoState] = useState(false);
+  const [bridgeLast, setBridgeLast] = useState<number | null>(null);
+  const [bridgeBusy, setBridgeBusy] = useState(false);
   useEffect(() => { getMeta('account_name').then((v) => { if (v) setName(v); }); }, []);
+  const refreshBridge = useCallback(async () => {
+    const st = await getBridgeState();
+    setBridgeDir(st.dirUri); setBridgeAutoState(st.auto); setBridgeLast(st.lastExportAt);
+  }, []);
+  useEffect(() => { refreshBridge().catch(() => undefined); }, [refreshBridge]);
+  async function doBridgeExport() {
+    if (bridgeBusy) return;
+    setBridgeBusy(true);
+    try {
+      let dir = bridgeDir;
+      if (!dir) {
+        dir = await pickBridgeDirectory();
+        if (!dir) { setMsg('Folder မရွေးရသေးပါ'); return; }
+        setBridgeDir(dir);
+      }
+      const r = await exportSnapshotToBridge();
+      setMsg(r.ok ? 'ညီ တံတား ဖိုင် ထုတ်ပြီး (finance-snapshot.json)'
+        : 'ထုတ်လို့ မရပါ — Folder ပြန် ရွေးကြည့်ပါ');
+      await refreshBridge();
+    } catch { setMsg('ထုတ်လို့ မရပါ'); } finally { setBridgeBusy(false); }
+  }
+  async function doBridgePick() {
+    try {
+      const dir = await pickBridgeDirectory();
+      if (dir) { setBridgeDir(dir); setMsg(`Folder ရွေးပြီး: ${bridgeDirLabel(dir)}`); }
+    } catch { setMsg('Folder ရွေးလို့ မရပါ'); }
+  }
+  async function doBridgeAuto(on: boolean) {
+    if (on && !bridgeDir) {
+      const dir = await pickBridgeDirectory().catch(() => null);
+      if (!dir) { setMsg('အရင် Folder ရွေးပါ'); return; }
+      setBridgeDir(dir);
+    }
+    await setBridgeAuto(on); setBridgeAutoState(on);
+    if (on) scheduleBridgeAutoExport(500);
+  }
 
   async function doUpdate() {
     setMsg('Update စစ်နေပါတယ်…');
@@ -884,6 +939,28 @@ function Settings({ ctx, s, dark, bioOn, setDark, setBio }:
               }}><Text style={s.btnText}>သိမ်း</Text></Pressable>
             </View>)}
           </View>))}
+      </View>)}
+    </View>
+    <Text style={s.h}>ညီ တံတား</Text>
+    <View style={s.card}>
+      <Row icon="ညီ" color={th.green} label="ညီ တံတား"
+        sub={bridgeDir ? `Folder: ${bridgeDirLabel(bridgeDir)}` : 'Folder မရွေးရသေး'} k="bridge" />
+      {open === 'bridge' && (<View style={s.subPanel}>
+        <Text style={s.dim}>ရွေးထားတဲ့ Folder ထဲ finance-snapshot.json ထုတ်ပေးမယ်။
+          ညီက ဖတ်ရုံပဲ ရမယ် — ပြင်ခွင့် မရှိ၊ PIN မပါပါ။
+          Download folder ရွေးတာ အဆင်ပြေဆုံးပါ။
+          ဒီ Folder ထဲက ဖိုင်ကို တခြား app တွေလည်း ဖတ်နိုင်ပါတယ်။</Text>
+        <Text style={s.dim}>{bridgeLast
+          ? `နောက်ဆုံး ထုတ်ချိန်: ${new Date(bridgeLast).toLocaleString()}`
+          : 'မထုတ်ရသေးပါ'}</Text>
+        <Pressable style={s.btn} onPress={doBridgePick}>
+          <Text style={s.btnText}>Folder ရွေးမည်</Text></Pressable>
+        <Pressable style={s.btn} onPress={doBridgeExport} disabled={bridgeBusy}>
+          <Text style={s.btnText}>{bridgeBusy ? 'ထုတ်နေပါတယ်…' : 'အခု ထုတ်မည်'}</Text></Pressable>
+        <Row icon="↻" color="#6E87A8" label="အလိုလို ထုတ်"
+          sub="App ဖွင့်ချိန်နဲ့ စာရင်း ထည့်ပြီးချိန်"
+          right={<Switch value={bridgeAuto} onValueChange={doBridgeAuto}
+            trackColor={{ true: th.green }} />} />
       </View>)}
     </View>
     <Text style={s.h}>အကြောင်း</Text>
