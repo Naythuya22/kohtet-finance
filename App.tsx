@@ -8,7 +8,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import Constants from 'expo-constants';
-import Svg, { Circle, Polyline } from 'react-native-svg';
+import Svg, { Circle, Path, Polyline, Rect } from 'react-native-svg';
 import {
   addCategory, addDebt, addDebtPayment, addGoal, addGoalContribution, addRecurring, addTransaction, addWallet,
   archiveCategory, archiveDebt, archiveGoal, archiveWallet, deleteRecurring,
@@ -772,6 +772,33 @@ function Donut({ ctx, s, rows, total, kind }:
   </View>);
 }
 
+function ReportTabIcon({ view, color }: { view: string; color: string }) {
+  return (
+    <Svg width={22} height={22} viewBox="0 0 24 24">
+      {view === 'cat' && (<>
+        <Circle cx={12} cy={12} r={8.5} fill="none" stroke={color} strokeWidth={2} />
+        <Path d="M12 12 L12 3.5 A8.5 8.5 0 0 1 20.5 12 Z" fill={color} />
+      </>)}
+      {view === 'note' && (<>
+        <Circle cx={12} cy={8} r={4} fill={color} />
+        <Path d="M4 20c1.2-3.6 4.2-5.4 8-5.4s6.8 1.8 8 5.4Z" fill={color} />
+      </>)}
+      {view === 'monthly' && (<>
+        <Rect x={4} y={13} width={4} height={7} rx={1.4} fill={color} />
+        <Rect x={10} y={9} width={4} height={11} rx={1.4} fill={color} />
+        <Rect x={16} y={5} width={4} height={15} rx={1.4} fill={color} />
+      </>)}
+      {view === 'calendar' && (<>
+        <Rect x={4} y={6} width={16} height={14} rx={2.5} fill="none"
+          stroke={color} strokeWidth={2} />
+        <Path d="M4 10.5h16" stroke={color} strokeWidth={2} />
+        <Circle cx={8.5} cy={15} r={1.4} fill={color} />
+        <Circle cx={12} cy={15} r={1.4} fill={color} />
+        <Circle cx={15.5} cy={15} r={1.4} fill={color} />
+      </>)}
+    </Svg>);
+}
+
 function Report({ ctx, s }: { ctx: Ctx; s: Styles }) {
   const { th, cats, txs, month, unit } = ctx;
   const [view, setView] = useState<'cat' | 'note' | 'monthly' | 'calendar'>('cat');
@@ -798,9 +825,12 @@ function Report({ ctx, s }: { ctx: Ctx; s: Styles }) {
     <MonthSwitch ctx={ctx} s={s} />
     <UnitSwitch ctx={ctx} s={s} />
     <View style={s.segRow}>
-      {([['cat', 'အမျိုးအစား'], ['note', 'လူ/မှတ်ချက်'], ['monthly', 'လအလိုက်'], ['calendar', 'ပြက္ခဒိန်']] as const)
-        .map(([v, label]) => (
-          <Pressable key={v} style={[s.seg, view === v && s.segActive]} onPress={() => setView(v)}>
+      {([['cat', 'အမျိုး', 'အမျိုးအစား'], ['note', 'လူ', 'လူ/မှတ်ချက်'],
+        ['monthly', 'လစဉ်', 'လအလိုက်'], ['calendar', 'ရက်စွဲ', 'ပြက္ခဒိန်']] as const)
+        .map(([v, label, full]) => (
+          <Pressable key={v} accessibilityLabel={full}
+            style={[s.seg, s.segTab, view === v && s.segActive]} onPress={() => setView(v)}>
+            <ReportTabIcon view={v} color={view === v ? '#fff' : th.muted} />
             <Text style={[s.segText, view === v && s.segTextActive]}>{label}</Text></Pressable>))}
     </View>
     {view === 'cat' && (<>
@@ -1702,6 +1732,7 @@ function makeStyles(th: Theme) {
     segRow: { flexDirection: 'row', backgroundColor: th.card, borderWidth: 1,
       borderColor: th.border, borderRadius: 999, padding: 4, gap: 4 },
     seg: { flex: 1, borderRadius: 999, paddingVertical: 9, alignItems: 'center' },
+    segTab: { borderRadius: 22, paddingVertical: 7, gap: 2 },
     segActive: { backgroundColor: th.green },
     segText: { color: th.muted, fontWeight: '600' },
     segTextActive: { color: '#fff' },

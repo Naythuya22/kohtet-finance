@@ -101,3 +101,9 @@ backup confirmed, single-phone assumption, MMK only.
 - Month summary card (income / true expense / debt repay / transfer / net +
   explanation) moved from Home to the bottom of the Report page, below the
   CSV button. Same monthSummary numbers, respects selected month + unit.
+
+## v0.5.3 (report tabs icon + short labels)
+- Report view tabs now icon + short label (အမျိုး pie / လူ person /
+  လစဉ် bars / ရက်စွဲ calendar), sample 3 chosen by owner. Full names kept
+  as accessibility labels. Icons drawn with react-native-svg, no new dep.
+  No schema/data change.
