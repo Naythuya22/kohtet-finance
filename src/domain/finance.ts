@@ -1,4 +1,4 @@
-import type { Category, Debt, DebtDirection, DebtPayment, Goal, GoalContribution, Recurring, Transaction, TxType, Unit, UnitFilter, Wallet } from './types';
+import type { Category, Debt, DebtDirection, DebtPayment, Goal, GoalContribution, NonExpenseKind, Recurring, Transaction, TxType, Unit, UnitFilter, Wallet } from './types';
 
 const live = (t: Transaction) => t.deletedAt === null;
 
@@ -23,6 +23,14 @@ export interface MonthSummary {
   expense: number;
   /** Expense-kind rows in debt-repay categories — not spending. */
   debtRepay: number;
+  /** Cash in from borrowing — wallet up, payable up, not income (v0.5.4). */
+  debtBorrow: number;
+  /** Cash out lending — wallet down, receivable up, not expense. */
+  debtLend: number;
+  /** Cash in collecting a receivable — not income. */
+  debtCollect: number;
+  /** Signed opening-balance adjustment (actual counted cash minus book). */
+  adjustNet: number;
   /** Expense-kind rows in transfer categories — not spending. */
   transfer: number;
   fees: number;
@@ -40,15 +48,21 @@ export interface MonthSummary {
 export function monthSummary(txs: Transaction[], month: string, unit: UnitFilter = 'all',
   cats: Category[] = []): MonthSummary {
   let income = 0, expense = 0, debtRepay = 0, transfer = 0, fees = 0;
+  let debtBorrow = 0, debtLend = 0, debtCollect = 0, adjustNet = 0;
   const flag = new Map(cats.map((c) => [c.id, c.nonExpense ?? null]));
   const map = new Map<string, { categoryId: number | null; kind: 'income' | 'expense'; total: number }>();
   for (const t of txs) {
     if (!live(t) || !t.date.startsWith(month)) continue;
     if (unit !== 'all' && (t.unit ?? 'personal') !== unit) continue;
     if (t.type === 'transfer') { fees += t.fee; continue; }
-    if (t.type === 'income') income += t.amount;
-    else if (t.categoryId !== null && flag.get(t.categoryId) === 'debtRepay') debtRepay += t.amount;
-    else if (t.categoryId !== null && flag.get(t.categoryId) === 'transfer') transfer += t.amount;
+    const f = t.categoryId !== null ? flag.get(t.categoryId) : null;
+    if (f === 'debtBorrow') debtBorrow += t.amount;
+    else if (f === 'debtCollect') debtCollect += t.amount;
+    else if (f === 'debtLend') debtLend += t.amount;
+    else if (f === 'adjust') adjustNet += t.type === 'income' ? t.amount : -t.amount;
+    else if (t.type === 'income') income += t.amount;
+    else if (f === 'debtRepay') debtRepay += t.amount;
+    else if (f === 'transfer') transfer += t.amount;
     else expense += t.amount;
     const key = `${t.type}:${t.categoryId ?? 'none'}`;
     const row = map.get(key) ?? { categoryId: t.categoryId, kind: t.type, total: 0 };
@@ -56,8 +70,9 @@ export function monthSummary(txs: Transaction[], month: string, unit: UnitFilter
   }
   const realExpense = expense + fees;
   const totalOut = realExpense + debtRepay + transfer;
-  return { month, income, expense: realExpense, debtRepay, transfer, fees, totalOut,
-    net: income - totalOut,
+  return { month, income, expense: realExpense, debtRepay, debtBorrow, debtLend,
+    debtCollect, adjustNet, transfer, fees, totalOut,
+    net: income - totalOut + debtBorrow + debtCollect - debtLend + adjustNet,
     byCategory: [...map.values()].sort((a, b) => b.total - a.total) };
 }
 
@@ -101,13 +116,15 @@ export function shiftMonth(month: string, delta: number): string {
   return new Date(Date.UTC(y, m - 1 + delta, 1)).toISOString().slice(0, 7);
 }
 export interface UnitProfit { unit: Unit; income: number; expense: number;
-  debtRepay: number; transfer: number; totalOut: number; net: number }
+  debtRepay: number; debtBorrow: number; debtLend: number; debtCollect: number;
+  adjustNet: number; transfer: number; totalOut: number; net: number }
 export function unitProfits(txs: Transaction[], month: string,
   cats: Category[] = []): UnitProfit[] {
   return (['shop', 'car', 'personal'] as Unit[]).map((unit) => {
     const s = monthSummary(txs, month, unit, cats);
     return { unit, income: s.income, expense: s.expense, debtRepay: s.debtRepay,
-      transfer: s.transfer, totalOut: s.totalOut, net: s.net };
+      debtBorrow: s.debtBorrow, debtLend: s.debtLend, debtCollect: s.debtCollect,
+      adjustNet: s.adjustNet, transfer: s.transfer, totalOut: s.totalOut, net: s.net };
   });
 }
 export interface CategoryCompare {
@@ -152,12 +169,15 @@ export function dailyTotals(txs: Transaction[], month: string, unit: UnitFilter 
     if (!live(t) || !t.date.startsWith(month)) continue;
     if (unit !== 'all' && (t.unit ?? 'personal') !== unit) continue;
     const row = map.get(t.date) ?? { income: 0, expense: 0, debtRepay: 0, transfer: 0, net: 0 };
-    if (t.type === 'income') row.income += t.amount;
-    else if (t.type === 'transfer') row.expense += t.fee;
-    else if (t.categoryId !== null && flag.get(t.categoryId) === 'debtRepay') row.debtRepay += t.amount;
-    else if (t.categoryId !== null && flag.get(t.categoryId) === 'transfer') row.transfer += t.amount;
-    else row.expense += t.amount;
-    row.net = row.income - row.expense - row.debtRepay - row.transfer;
+    const f = t.categoryId !== null ? flag.get(t.categoryId) : null;
+    if (t.type === 'transfer') row.expense += t.fee;
+    else if (f === 'debtBorrow' || f === 'debtCollect') row.net += t.amount;
+    else if (f === 'debtLend') row.net -= t.amount;
+    else if (f === 'adjust') row.net += t.type === 'income' ? t.amount : -t.amount;
+    else if (t.type === 'income') { row.income += t.amount; row.net += t.amount; }
+    else if (f === 'debtRepay') { row.debtRepay += t.amount; row.net -= t.amount; }
+    else if (f === 'transfer') { row.transfer += t.amount; row.net -= t.amount; }
+    else { row.expense += t.amount; row.net -= t.amount; }
     map.set(t.date, row);
   }
   return map;
@@ -345,6 +365,29 @@ export function monthInsight(txs: Transaction[], month: string, today: string,
     dailyAvgExpense, projectedExpense,
     projectedNet: s.income - projectedExpense - s.debtRepay - s.transfer };
 }
+/** v0.5.4 debt cash movement: which wallet tx a debt action creates.
+ * Borrow/top-up (i_owe): income-kind အကြွေးယူ (wallet +, payable +, net worth same).
+ * Lend/top-up (owe_me): expense-kind အကြွေးပေး (wallet -, receivable +).
+ * Repay: expense အကြွေးဆပ်. Collect: income အကြွေးရ. None count as
+ * income/expense in summaries (flagged categories). */
+export function debtCashTx(direction: DebtDirection, action: 'open' | 'pay'):
+  { type: 'income' | 'expense'; categoryName: string; flag: NonExpenseKind } {
+  if (action === 'open') return direction === 'i_owe'
+    ? { type: 'income', categoryName: 'အကြွေးယူ', flag: 'debtBorrow' }
+    : { type: 'expense', categoryName: 'အကြွေးပေး', flag: 'debtLend' };
+  return direction === 'i_owe'
+    ? { type: 'expense', categoryName: 'အကြွေးဆပ်', flag: 'debtRepay' }
+    : { type: 'income', categoryName: 'အကြွေးရ', flag: 'debtCollect' };
+}
+/** Opening adjustment: owner counts actual cash; diff booked as လက်ကျန် ညှိ
+ * (excluded from income/expense). Null when already correct. Never guessed. */
+export function planCashAdjustment(bookBalance: number, actualCash: number):
+  { type: 'income' | 'expense'; amount: number; diff: number } | null {
+  if (!Number.isSafeInteger(actualCash) || actualCash < 0) return null;
+  const diff = actualCash - bookBalance;
+  if (diff === 0) return null;
+  return { type: diff > 0 ? 'income' : 'expense', amount: Math.abs(diff), diff };
+}
 const csvCell = (v: string | number | null | undefined) =>
   `"${String(v ?? '').replace(/"/g, '""')}"`;
 /** CSV with BOM so Excel shows Burmese correctly. Live rows, oldest first. */
@@ -360,23 +403,31 @@ export function buildCsv(txs: Transaction[], wallets: Wallet[], cats: Category[]
 }
 
 export interface DaySummary { date: string; income: number; expense: number;
-  debtRepay: number; transfer: number; totalOut: number; net: number; count: number }
+  debtRepay: number; debtBorrow: number; debtLend: number; debtCollect: number;
+  adjustNet: number; transfer: number; totalOut: number; net: number; count: number }
 /** One day's totals, v0.5.0 split (expense = real + transfer fees). */
 export function daySummary(txs: Transaction[], date: string, cats: Category[] = []): DaySummary {
   const flag = new Map(cats.map((c) => [c.id, c.nonExpense ?? null]));
   let income = 0, expense = 0, debtRepay = 0, transfer = 0, count = 0;
+  let debtBorrow = 0, debtLend = 0, debtCollect = 0, adjustNet = 0;
   for (const t of txs) {
     if (!live(t) || t.date !== date) continue;
     count++;
-    if (t.type === 'income') income += t.amount;
-    else if (t.type === 'transfer') expense += t.fee;
-    else if (t.categoryId !== null && flag.get(t.categoryId) === 'debtRepay') debtRepay += t.amount;
-    else if (t.categoryId !== null && flag.get(t.categoryId) === 'transfer') transfer += t.amount;
+    const f = t.categoryId !== null ? flag.get(t.categoryId) : null;
+    if (t.type === 'transfer') expense += t.fee;
+    else if (f === 'debtBorrow') debtBorrow += t.amount;
+    else if (f === 'debtCollect') debtCollect += t.amount;
+    else if (f === 'debtLend') debtLend += t.amount;
+    else if (f === 'adjust') adjustNet += t.type === 'income' ? t.amount : -t.amount;
+    else if (t.type === 'income') income += t.amount;
+    else if (f === 'debtRepay') debtRepay += t.amount;
+    else if (f === 'transfer') transfer += t.amount;
     else expense += t.amount;
   }
   const totalOut = expense + debtRepay + transfer;
-  return { date, income, expense, debtRepay, transfer, totalOut,
-    net: income - totalOut, count };
+  return { date, income, expense, debtRepay, debtBorrow, debtLend, debtCollect,
+    adjustNet, transfer, totalOut,
+    net: income - totalOut + debtBorrow + debtCollect - debtLend + adjustNet, count };
 }
 
 /** Accept YYYY-MM-DD or YYYY/MM/DD (owner typed 2027/04/22); null if not a real date. */

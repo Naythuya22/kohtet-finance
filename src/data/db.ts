@@ -4,6 +4,10 @@ import type { Category, Debt, DebtPayment, Goal, GoalContribution, MonthSnapshot
 import { migrate, MONTH_AGGREGATE_SQL, SCHEMA_VERSION, TOP_UP_DEBT_SQL } from './schema';
 
 export { SCHEMA_VERSION };
+const nonExpenseSql = (f: NonExpenseKind | null): string | null =>
+  f === 'debtRepay' ? 'debt_repay' : f === 'transfer' ? 'transfer'
+  : f === 'debtBorrow' ? 'debt_borrow' : f === 'debtLend' ? 'debt_lend'
+  : f === 'debtCollect' ? 'debt_collect' : f === 'adjust' ? 'adjust' : null;
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
 export async function getDb(): Promise<SQLite.SQLiteDatabase> {
@@ -11,6 +15,11 @@ export async function getDb(): Promise<SQLite.SQLiteDatabase> {
     const db = await SQLite.openDatabaseAsync('kohtet-finance.db');
     await db.execAsync('PRAGMA foreign_keys = ON;');
     await migrate(db);
+    // v0.5.4 label fix: cash wallet renamed လက်ငွေ -> ငွေသား (idempotent,
+    // only the seeded cash wallet; skip if a ငွေသား wallet already exists).
+    await db.runAsync(
+      `UPDATE wallets SET name='ငွေသား' WHERE name='လက်ငွေ' AND type='cash'
+       AND NOT EXISTS (SELECT 1 FROM wallets WHERE name='ငွေသား')`);
     return db;
   })();
   return dbPromise;
@@ -26,7 +35,11 @@ const toCategory = (r: Row): Category => ({ id: r.id as number, ownerId: r.owner
   color: r.color as string | null, budget: (r.budget as number) ?? 0, archived: !!r.archived, sort: r.sort as number,
   createdAt: r.created_at as number,
   nonExpense: r.non_expense === 'debt_repay' ? 'debtRepay'
-    : r.non_expense === 'transfer' ? 'transfer' : null });
+    : r.non_expense === 'transfer' ? 'transfer'
+    : r.non_expense === 'debt_borrow' ? 'debtBorrow'
+    : r.non_expense === 'debt_lend' ? 'debtLend'
+    : r.non_expense === 'debt_collect' ? 'debtCollect'
+    : r.non_expense === 'adjust' ? 'adjust' : null });
 const toTx = (r: Row): Transaction => ({ id: r.id as number, ownerId: r.owner_id as string,
   type: r.type as Transaction['type'], amount: r.amount as number,
   walletId: r.wallet_id as number, toWalletId: r.to_wallet_id as number | null,
@@ -54,6 +67,7 @@ export async function listTransactions(): Promise<Transaction[]> {
       limit, offset)).map(toTx));
 }
 export interface MonthAggregate { income: number; expense: number; debtRepay: number;
+  debtBorrow: number; debtLend: number; debtCollect: number; adjustNet: number;
   transfer: number; fees: number; totalOut: number; net: number; count: number }
 /** SQL aggregate twin of domain monthSummary (cross-checked in tests). */
 export async function aggregateMonth(month: string,
@@ -64,9 +78,15 @@ export async function aggregateMonth(month: string,
   const expense = (r?.expense as number) ?? 0;
   const debtRepay = (r?.debt_repay as number) ?? 0;
   const transfer = (r?.transfer as number) ?? 0;
+  const debtBorrow = (r?.debt_borrow as number) ?? 0;
+  const debtLend = (r?.debt_lend as number) ?? 0;
+  const debtCollect = (r?.debt_collect as number) ?? 0;
+  const adjustNet = (r?.adjust_net as number) ?? 0;
   const totalOut = expense + debtRepay + transfer;
-  return { income, expense, debtRepay, transfer, fees: (r?.fees as number) ?? 0,
-    totalOut, net: income - totalOut, count: (r?.tx_count as number) ?? 0 };
+  return { income, expense, debtRepay, debtBorrow, debtLend, debtCollect, adjustNet,
+    transfer, fees: (r?.fees as number) ?? 0, totalOut,
+    net: income - totalOut + debtBorrow + debtCollect - debtLend + adjustNet,
+    count: (r?.tx_count as number) ?? 0 };
 }
 export async function addWallet(w: Omit<Wallet, 'id' | 'createdAt'>): Promise<number> {
   const db = await getDb();
@@ -80,7 +100,7 @@ export async function addCategory(c: Omit<Category, 'id' | 'createdAt'>): Promis
   const r = await db.runAsync(
     'INSERT INTO categories(owner_id,name,kind,icon,color,budget,archived,sort,created_at,non_expense) VALUES(?,?,?,?,?,?,?,?,?,?)',
     c.ownerId, c.name, c.kind, c.icon, c.color, c.budget ?? 0, c.archived ? 1 : 0, c.sort, Date.now(),
-    c.nonExpense === 'debtRepay' ? 'debt_repay' : c.nonExpense === 'transfer' ? 'transfer' : null);
+    nonExpenseSql(c.nonExpense));
   return r.lastInsertRowId;
 }
 export async function archiveWallet(id: number): Promise<void> {
@@ -138,7 +158,7 @@ export async function replaceAll(data: Partial<ExportData> & Pick<ExportData,'wa
     for (const c of data.categories) await db.runAsync(
       'INSERT INTO categories(id,owner_id,name,kind,icon,color,budget,archived,sort,created_at,non_expense) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
       c.id, c.ownerId, c.name, c.kind, c.icon, c.color, c.budget ?? 0, c.archived ? 1 : 0, c.sort, c.createdAt,
-      c.nonExpense === 'debtRepay' ? 'debt_repay' : c.nonExpense === 'transfer' ? 'transfer' : null);
+      nonExpenseSql(c.nonExpense));
     for (const t of data.transactions) await db.runAsync(
       `INSERT INTO transactions(id,owner_id,type,amount,wallet_id,to_wallet_id,category_id,fee,unit,date,note,payee,photo,source,source_ref,created_at,updated_at,deleted_at)
        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -293,7 +313,7 @@ export async function setCategoryNonExpense(id: number,
   flag: NonExpenseKind | null): Promise<void> {
   const db = await getDb();
   await db.runAsync('UPDATE categories SET non_expense=? WHERE id=?',
-    flag === 'debtRepay' ? 'debt_repay' : flag === 'transfer' ? 'transfer' : null, id);
+    nonExpenseSql(flag), id);
 }
 const toMonthSnapshot = (r: Row): MonthSnapshot => ({ month: r.month as string,
   income: r.income as number, expense: r.expense as number,

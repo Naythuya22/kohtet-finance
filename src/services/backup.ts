@@ -26,7 +26,7 @@ export function parseBackup(json: string): BackupPayload | null {
     for (const c of p.categories) {
       if (typeof c.budget !== 'number') c.budget = 0;
       // Pre-v5 backup: restore the flag from the category name.
-      if (c.nonExpense !== 'debtRepay' && c.nonExpense !== 'transfer')
+      if (!['debtRepay','transfer','debtBorrow','debtLend','debtCollect','adjust'].includes(c.nonExpense ?? ''))
         c.nonExpense = defaultNonExpense(c.name ?? '');
     }
     if (!Array.isArray(p.debts)) p.debts = [];

@@ -35,12 +35,15 @@ export function noteGroups(txs: Transaction[], month: string,
     const g = map.get(label) ?? { label, count: 0, income: 0, expense: 0,
       debtRepay: 0, transfer: 0, net: 0 };
     g.count++;
-    if (t.type === 'income') g.income += t.amount;
-    else if (t.type === 'transfer') g.expense += t.fee;
-    else if (t.categoryId !== null && flag.get(t.categoryId) === 'debtRepay') g.debtRepay += t.amount;
-    else if (t.categoryId !== null && flag.get(t.categoryId) === 'transfer') g.transfer += t.amount;
-    else g.expense += t.amount;
-    g.net = g.income - g.expense - g.debtRepay - g.transfer;
+    const fl = t.categoryId !== null ? flag.get(t.categoryId) : null;
+    if (t.type === 'transfer') g.expense += t.fee;
+    else if (fl === 'debtBorrow' || fl === 'debtCollect') g.net += t.amount;
+    else if (fl === 'debtLend') g.net -= t.amount;
+    else if (fl === 'adjust') g.net += t.type === 'income' ? t.amount : -t.amount;
+    else if (t.type === 'income') { g.income += t.amount; g.net += t.amount; }
+    else if (fl === 'debtRepay') { g.debtRepay += t.amount; g.net -= t.amount; }
+    else if (fl === 'transfer') { g.transfer += t.amount; g.net -= t.amount; }
+    else { g.expense += t.amount; g.net -= t.amount; }
     map.set(label, g);
   }
   return [...map.values()].sort((a, b) =>
@@ -131,17 +134,21 @@ export function weekTotals(txs: Transaction[], slotDate: string,
   const from = new Date(Date.parse(slotDate) - back * 86400_000)
     .toISOString().slice(0, 10);
   const flag = new Map(cats.map((c) => [c.id, c.nonExpense ?? null]));
-  let income = 0, expense = 0, debtRepay = 0, transfer = 0;
+  let income = 0, expense = 0, debtRepay = 0, transfer = 0, cashIn = 0;
   for (const t of txs) {
     if (!live(t) || t.date < from || t.date > slotDate) continue;
-    if (t.type === 'income') income += t.amount;
-    else if (t.type === 'transfer') expense += t.fee;
-    else if (t.categoryId !== null && flag.get(t.categoryId) === 'debtRepay') debtRepay += t.amount;
-    else if (t.categoryId !== null && flag.get(t.categoryId) === 'transfer') transfer += t.amount;
+    const fl = t.categoryId !== null ? flag.get(t.categoryId) : null;
+    if (t.type === 'transfer') expense += t.fee;
+    else if (fl === 'debtBorrow' || fl === 'debtCollect') cashIn += t.amount;
+    else if (fl === 'debtLend') cashIn -= t.amount;
+    else if (fl === 'adjust') cashIn += t.type === 'income' ? t.amount : -t.amount;
+    else if (t.type === 'income') income += t.amount;
+    else if (fl === 'debtRepay') debtRepay += t.amount;
+    else if (fl === 'transfer') transfer += t.amount;
     else expense += t.amount;
   }
   return { from, to: slotDate, income, expense, debtRepay, transfer,
-    net: income - expense - debtRepay - transfer };
+    net: income - expense - debtRepay - transfer + cashIn };
 }
 
 /* ---------------- notification cap ---------------- */

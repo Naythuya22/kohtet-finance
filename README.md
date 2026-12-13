@@ -107,3 +107,22 @@ backup confirmed, single-phone assumption, MMK only.
   လစဉ် bars / ရက်စွဲ calendar), sample 3 chosen by owner. Full names kept
   as accessibility labels. Icons drawn with react-native-svg, no new dep.
   No schema/data change.
+
+## v0.5.4 (label fixes)
+- Cash wallet label လက်ငွေ -> ငွေသား (seed default, inbox alias/default,
+  and an idempotent startup rename of the existing seeded cash wallet in
+  getDb; old inbox files naming လက်ငွေ still resolve to ငွေသား).
+- Summary/report remaining label ကျန် -> လက်ကျန်ငွေ (summary card, month
+  insight, month-end list, chart caption, home day summary, nightly text).
+  Debt-remaining ကျန် wording untouched.
+- Removed the explanation paragraph under the summary card.
+- Debt cash accounting: borrow/top-up books income-kind အကြွေးယူ tx into the
+  selected wallet (payable up, net worth unchanged, excluded from income);
+  lend/top-up books expense-kind အကြွေးပေး (receivable up, excluded from
+  expense); repay အကြွေးဆပ် / collect အကြွေးရ likewise flagged
+  (debtBorrow/debtLend/debtCollect nonExpense kinds, backfilled by name).
+  monthSummary/daySummary/SQL aggregate/snapshot split them; summary net =
+  wallet cash change. Existing data is NOT auto-backfilled (wallet/date/
+  manual entries unknown — double-count risk); instead Settings ->
+  လက်ကျန်ငွေ ညှိရန် previews book vs owner-counted actual cash and books
+  only the difference as လက်ကျန် ညှိ (adjust flag) after confirm.

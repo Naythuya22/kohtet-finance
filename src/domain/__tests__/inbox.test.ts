@@ -1,7 +1,7 @@
 import { parseDeleteJson, parseInboxJson, resolveDeleteRequest, resolveInboxEntry } from '../inbox';
 import type { Category, Transaction, Wallet } from '../types';
 
-const wallets: Wallet[] = [{ id: 1, ownerId: 'o', name: 'လက်ငွေ', type: 'cash',
+const wallets: Wallet[] = [{ id: 1, ownerId: 'o', name: 'ငွေသား', type: 'cash',
   currency: 'MMK', openingBalance: 0, openingDate: '2026-12-01', archived: false,
   sort: 0, createdAt: 0 },
   { id: 2, ownerId: 'o', name: 'KPay', type: 'kpay', currency: 'MMK',
@@ -35,7 +35,7 @@ test('defaults wallet/category/date when omitted', () => {
     type: 'expense', amount: 5000 }), '2026-12-11');
   expect(p.ok).toBe(true);
   if (!p.ok) return;
-  expect(p.entry).toMatchObject({ walletName: 'လက်ငွေ',
+  expect(p.entry).toMatchObject({ walletName: 'ငွေသား',
     categoryName: 'အခြားထွက်ငွေ', date: '2026-12-11', unit: 'personal' });
 });
 

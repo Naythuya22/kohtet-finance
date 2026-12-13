@@ -20,7 +20,7 @@ export type InboxParse =
 
 const MAX_AMOUNT = 1_000_000_000_000;
 const WALLET_ALIASES: Record<string, string> = {
-  cash: 'လက်ငွေ', kpay: 'KPay', wave: 'Wave', bank: 'ဘဏ်',
+  cash: 'ငွေသား', 'လက်ငွေ': 'ငွေသား', 'ငွေသား': 'ငွေသား', kpay: 'KPay', wave: 'Wave', bank: 'ဘဏ်',
 };
 
 export function parseInboxJson(text: string, today: string): InboxParse {
@@ -46,7 +46,7 @@ export function parseInboxJson(text: string, today: string): InboxParse {
       new Date(`${date}T00:00:00Z`).toISOString().slice(0, 10) !== date)
     return { ok: false, error: 'ရက်စွဲ မှားနေပါတယ်' };
   const walletName = typeof r.wallet === 'string' && r.wallet.trim()
-    ? (WALLET_ALIASES[r.wallet.trim().toLowerCase()] ?? r.wallet.trim()) : 'လက်ငွေ';
+    ? (WALLET_ALIASES[r.wallet.trim().toLowerCase()] ?? r.wallet.trim()) : 'ငွေသား';
   const categoryName = typeof r.category === 'string' && r.category.trim()
     ? r.category.trim()
     : (r.type === 'income' ? 'အခြားဝင်ငွေ' : 'အခြားထွက်ငွေ');

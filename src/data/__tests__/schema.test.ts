@@ -135,6 +135,25 @@ describeSqlite('schema v5 migration (v4 fixture)', () => {
     expect(walletBalance(w, txs)).toBe(db.prepare(balanceSql).get(1).bal);
   });
 
+  it('v0.5.4 flags backfilled for debt cash categories, balances untouched', async () => {
+    const db = v4Fixture();
+    db.exec(`INSERT INTO categories(id,name,kind,created_at) VALUES
+      (5,'အကြွေးရ','income',0),(6,'အကြွေးယူ','income',0),
+      (7,'အကြွေးပေး','expense',0),(8,'လက်ကျန် ညှိ','income',0)`);
+    const before = db.prepare(balanceSql).get(1).bal;
+    await migrate(adapter(db));
+    const flags = db.prepare(
+      'SELECT name, non_expense FROM categories WHERE id>=5 ORDER BY id').all();
+    expect(flags).toEqual([
+      { name: 'အကြွေးရ', non_expense: 'debt_collect' },
+      { name: 'အကြွေးယူ', non_expense: 'debt_borrow' },
+      { name: 'အကြွေးပေး', non_expense: 'debt_lend' },
+      { name: 'လက်ကျန် ညှိ', non_expense: 'adjust' }]);
+    expect(db.prepare(balanceSql).get(1).bal).toBe(before);
+    await migrate(adapter(db)); // idempotent
+    expect(db.prepare(balanceSql).get(1).bal).toBe(before);
+  });
+
   it('2500-row seed: aggregate counts every row (no 1000 truncation)', async () => {
     const db = v4Fixture();
     await migrate(adapter(db));

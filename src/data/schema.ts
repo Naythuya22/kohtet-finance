@@ -88,6 +88,14 @@ export const NON_EXPENSE_BACKFILL_SQL = `
     WHERE non_expense IS NULL AND TRIM(name)='အကြွေးဆပ်';
   UPDATE categories SET non_expense='transfer'
     WHERE non_expense IS NULL AND TRIM(name) IN ('ငွေလွဲ','အဆင်းပေး','လွှဲငွေ');
+  UPDATE categories SET non_expense='debt_borrow'
+    WHERE non_expense IS NULL AND TRIM(name)='အကြွေးယူ';
+  UPDATE categories SET non_expense='debt_lend'
+    WHERE non_expense IS NULL AND TRIM(name)='အကြွေးပေး';
+  UPDATE categories SET non_expense='debt_collect'
+    WHERE non_expense IS NULL AND TRIM(name)='အကြွေးရ';
+  UPDATE categories SET non_expense='adjust'
+    WHERE non_expense IS NULL AND TRIM(name)='လက်ကျန် ညှိ';
 `;
 
 type Row = Record<string, unknown>;
@@ -120,7 +128,12 @@ export async function migrate(db: DbLike): Promise<void> {
  */
 export const MONTH_AGGREGATE_SQL = `
   SELECT
-    COALESCE(SUM(CASE WHEN t.type='income' THEN t.amount END),0) AS income,
+    COALESCE(SUM(CASE WHEN t.type='income' AND c.non_expense IS NULL THEN t.amount END),0) AS income,
+    COALESCE(SUM(CASE WHEN c.non_expense='debt_borrow' THEN t.amount END),0) AS debt_borrow,
+    COALESCE(SUM(CASE WHEN c.non_expense='debt_lend' THEN t.amount END),0) AS debt_lend,
+    COALESCE(SUM(CASE WHEN c.non_expense='debt_collect' THEN t.amount END),0) AS debt_collect,
+    COALESCE(SUM(CASE WHEN c.non_expense='adjust' AND t.type='income' THEN t.amount
+      WHEN c.non_expense='adjust' THEN -t.amount END),0) AS adjust_net,
     COALESCE(SUM(CASE WHEN t.type='expense' AND c.non_expense IS NULL THEN t.amount END),0)
       + COALESCE(SUM(CASE WHEN t.type='transfer' THEN t.fee END),0) AS expense,
     COALESCE(SUM(CASE WHEN t.type='expense' AND c.non_expense='debt_repay' THEN t.amount END),0) AS debt_repay,

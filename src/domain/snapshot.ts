@@ -58,6 +58,8 @@ export function buildSnapshot(data: SnapshotData, opts: { exportedAt: string; to
       const s = monthSummary(txs, month, 'all', categories);
       return {
         month, income: s.income, expense: s.expense, debtRepay: s.debtRepay,
+        debtBorrow: s.debtBorrow, debtLend: s.debtLend, debtCollect: s.debtCollect,
+        adjustNet: s.adjustNet,
         transfer: s.transfer, totalOut: s.totalOut, fees: s.fees, net: s.net,
         byUnit: unitProfits(txs, month, categories),
         byNote: noteGroups(txs, month, 'all', categories),

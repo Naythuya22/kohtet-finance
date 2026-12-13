@@ -80,7 +80,7 @@ export async function scheduleNightlySummary(): Promise<void> {
       body = `ဒီအပတ် ဝင်ငွေ ${formatKyat(w.income)} · ကုန်ကျစရိတ် ${formatKyat(w.expense)}` +
         (w.debtRepay ? ` · အကြွေးဆပ် ${formatKyat(w.debtRepay)}` : '') +
         (w.transfer ? ` · ငွေလွဲ ${formatKyat(w.transfer)}` : '') +
-        ` · ကျန် ${w.net >= 0 ? '+' : ''}${formatKyat(w.net)} ကျပ်`;
+        ` · လက်ကျန်ငွေ ${w.net >= 0 ? '+' : ''}${formatKyat(w.net)} ကျပ်`;
     } else {
       const [txs, cats] = await Promise.all([listTransactions(), listCategories()]);
       const d = daySummary(txs, todayYangon(), cats);
@@ -88,7 +88,7 @@ export async function scheduleNightlySummary(): Promise<void> {
       body = `ဒီနေ့ ဝင်ငွေ ${formatKyat(d.income)} · ကုန်ကျစရိတ် ${formatKyat(d.expense)}` +
         (d.debtRepay ? ` · အကြွေးဆပ် ${formatKyat(d.debtRepay)}` : '') +
         (d.transfer ? ` · ငွေလွဲ ${formatKyat(d.transfer)}` : '') +
-        ` · ကျန် ${d.net >= 0 ? '+' : ''}${formatKyat(d.net)} ကျပ်`;
+        ` · လက်ကျန်ငွေ ${d.net >= 0 ? '+' : ''}${formatKyat(d.net)} ကျပ်`;
     }
     const id = await Notifications.scheduleNotificationAsync({
       content: { title, body },

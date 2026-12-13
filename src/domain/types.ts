@@ -10,7 +10,7 @@ export interface Wallet {
   archived: boolean; sort: number; createdAt: number;
 }
 /** v0.5.0: expense-kind categories that are not real spending. */
-export type NonExpenseKind = 'debtRepay' | 'transfer';
+export type NonExpenseKind = 'debtRepay' | 'transfer' | 'debtBorrow' | 'debtLend' | 'debtCollect' | 'adjust';
 export interface Category {
   id: number; ownerId: string; name: string; kind: CategoryKind;
   icon: string | null; color: string | null; budget: number; archived: boolean;
@@ -21,6 +21,10 @@ export interface Category {
 export function defaultNonExpense(name: string): NonExpenseKind | null {
   const n = name.trim();
   if (n === 'အကြွေးဆပ်') return 'debtRepay';
+  if (n === 'အကြွေးယူ') return 'debtBorrow';
+  if (n === 'အကြွေးပေး') return 'debtLend';
+  if (n === 'အကြွေးရ') return 'debtCollect';
+  if (n === 'လက်ကျန် ညှိ') return 'adjust';
   if (n === 'ငွေလွဲ' || n === 'အဆင်းပေး' || n === 'လွှဲငွေ') return 'transfer';
   return null;
 }
