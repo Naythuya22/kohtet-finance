@@ -1,6 +1,6 @@
 import { monthSummary, walletBalance } from '../../domain/finance';
 import type { Category, Transaction, Wallet } from '../../domain/types';
-import { migrate, MONTH_AGGREGATE_SQL, SCHEMA_VERSION, type DbLike } from '../schema';
+import { migrate, MONTH_AGGREGATE_SQL, SCHEMA_VERSION, TOP_UP_DEBT_SQL, type DbLike } from '../schema';
 
 // Real SQLite (node:sqlite, Node >=22.5) so migration + aggregate SQL
 // actually execute. Older Node (CI was 20): skip gracefully, never fail
@@ -151,5 +151,24 @@ describeSqlite('schema v5 migration (v4 fixture)', () => {
       SELECT id FROM transactions WHERE deleted_at IS NULL
       ORDER BY date DESC, id DESC LIMIT 1000 OFFSET 2000)`).get();
     expect(page.n).toBe(505);
+  });
+
+  it('top-up SQL grows principal, keeps due date unless given, skips archived', async () => {
+    const db = v4Fixture();
+    await migrate(adapter(db));
+    db.exec(`INSERT INTO debts(id,person,direction,principal,opened_date,due_date,note,archived,created_at)
+      VALUES(1,'ကိုမျိုး','i_owe',5000000,'2026-12-01','2026-12-15','ပထမ',0,0),
+             (2,'ပိတ်ပြီး','i_owe',9000,'2026-12-01',NULL,NULL,1,0)`);
+    let r = db.prepare(TOP_UP_DEBT_SQL).run(1000000, 'ပထမ · 2026-12-13 ထပ် +1,000,000', null, 1);
+    expect(r.changes).toBe(1);
+    let row = db.prepare('SELECT principal,due_date,note FROM debts WHERE id=1').get();
+    expect(row).toMatchObject({ principal: 6000000, due_date: '2026-12-15' });
+    r = db.prepare(TOP_UP_DEBT_SQL).run(500000, row.note, '2027-01-15', 1);
+    expect(r.changes).toBe(1);
+    row = db.prepare('SELECT principal,due_date FROM debts WHERE id=1').get();
+    expect(row).toMatchObject({ principal: 6500000, due_date: '2027-01-15' });
+    r = db.prepare(TOP_UP_DEBT_SQL).run(1000, 'x', null, 2);
+    expect(r.changes).toBe(0);
+    expect(db.prepare('SELECT principal FROM debts WHERE id=2').get().principal).toBe(9000);
   });
 });

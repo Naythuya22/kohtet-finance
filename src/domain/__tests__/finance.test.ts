@@ -1,4 +1,4 @@
-import { walletBalance, monthSummary, validateTx, findDuplicate, unitProfits, compareCategories, weaknesses, prevMonth, monthlySeries, dailyTotals, debtRemaining, debtTotals, debtDirectionForCategory, planEntryDebtPayment, budgetRows, dueRecurring, recurringRef, netWorth, netWorthSeries, goalProgress, monthInsight, buildCsv } from '../finance';
+import { walletBalance, monthSummary, validateTx, findDuplicate, unitProfits, compareCategories, weaknesses, prevMonth, monthlySeries, dailyTotals, debtRemaining, debtTotals, debtDirectionForCategory, planEntryDebtPayment, planDebtTopUp, findExistingDebt, budgetRows, dueRecurring, recurringRef, netWorth, netWorthSeries, goalProgress, monthInsight, buildCsv } from '../finance';
 import type { Category, Debt, DebtPayment, Goal, GoalContribution, Recurring, Transaction, Wallet } from '../types';
 const wallet = (id: number, opening = 0): Wallet => ({ id, ownerId: 'o', name: `w${id}`,
   type: 'cash', currency: 'MMK', openingBalance: opening, openingDate: '2026-12-01',
@@ -128,6 +128,41 @@ describe('debts', () => {
     expect(planEntryDebtPayment('အကြွေးဆပ်', 'expense', 5000001, d, [], []))
       .toBe('debt-over-remaining');
     expect(planEntryDebtPayment('အိမ်သုံး', 'expense', 1000, null, [], [])).toBeNull();
+  });
+  it('top-up existing person: principal+remaining grow, payments untouched', () => {
+    const d = debt({ principal: 5000000, note: 'ပထမ' });
+    const pays = [pay({ amount: 2000000 })];
+    const plan = planDebtTopUp(d, 1000000, pays, [tx({ id: 10 })], '2026-12-13', 'ထပ်ချေး');
+    expect(plan).toMatchObject({ debtId: 1, amount: 1000000,
+      newPrincipal: 6000000, newRemaining: 4000000 });
+    if (typeof plan === 'object') {
+      expect(plan.note).toContain('2026-12-13');
+      expect(plan.note).toContain('1,000,000');
+      expect(debtRemaining({ ...d, principal: plan.newPrincipal }, pays,
+        [tx({ id: 10 })])).toBe(4000000);
+    }
+  });
+  it('top-up settled debt reopens; archived/invalid rejected', () => {
+    const settled = debt({ principal: 100000 });
+    const plan = planDebtTopUp(settled, 50000, [pay({ amount: 100000 })],
+      [tx({ id: 10 })], '2026-12-13');
+    expect(plan).toMatchObject({ newPrincipal: 150000, newRemaining: 50000 });
+    expect(planDebtTopUp(debt({ archived: true }), 1000, [], [], '2026-12-13'))
+      .toBe('debt-required');
+    expect(planDebtTopUp(null, 1000, [], [], '2026-12-13')).toBe('debt-required');
+    expect(planDebtTopUp(settled, 0, [], [], '2026-12-13')).toBe('amount');
+    expect(planDebtTopUp(settled, 1.5, [], [], '2026-12-13')).toBe('amount');
+  });
+  it('findExistingDebt matches person+direction+unit only', () => {
+    const list = [debt({ person: 'ကိုမျိုး' }),
+      debt({ id: 2, person: 'ကိုမျိုး', direction: 'owe_me' }),
+      debt({ id: 3, person: 'ကိုမျိုး', unit: 'shop' }),
+      debt({ id: 4, person: 'ကိုမျိုး', archived: true })];
+    expect(findExistingDebt(list, '  ကိုမျိုး ', 'i_owe', 'personal')?.id).toBe(1);
+    expect(findExistingDebt(list, 'ကိုမျိုး', 'owe_me', 'personal')?.id).toBe(2);
+    expect(findExistingDebt(list, 'ကိုမျိုး', 'i_owe', 'car')).toBeNull();
+    expect(findExistingDebt(list, 'တခြား', 'i_owe', 'personal')).toBeNull();
+    expect(findExistingDebt(list, '   ', 'i_owe', 'personal')).toBeNull();
   });
   it('totals by direction, archived/settled excluded', () => {
     const debts = [debt({}), debt({ id: 2, direction: 'owe_me', principal: 50000 }),

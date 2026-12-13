@@ -249,6 +249,41 @@ export function planEntryDebtPayment(categoryName: string | null | undefined, ty
   if (amount > debtRemaining(debt, payments, txs)) return 'debt-over-remaining';
   return { debtId: debt.id, amount };
 }
+/** Person-name match for top-up: trim + collapse spaces (no case in Burmese). */
+export const normalizePersonName = (name: string): string =>
+  name.trim().replace(/\s+/g, ' ');
+
+/** Existing open debt for same person+direction+unit (top-up target). */
+export function findExistingDebt(debts: Debt[], person: string,
+  direction: DebtDirection, unit: Unit): Debt | null {
+  const key = normalizePersonName(person);
+  if (!key) return null;
+  return debts.find((d) => !d.archived && d.direction === direction &&
+    d.unit === unit && normalizePersonName(d.person) === key) ?? null;
+}
+
+export interface DebtTopUpPlan {
+  debtId: number; amount: number; newPrincipal: number;
+  newRemaining: number; note: string;
+}
+/**
+ * Plan adding more debt to an EXISTING person (v0.5.1): principal grows,
+ * payments untouched, so remaining/totals/net-worth stay derived and correct.
+ * Settled debt (remaining 0) reopens. History lands in the note with date.
+ * Wallet money does not move (same rule as opening a debt).
+ */
+export function planDebtTopUp(debt: Debt | null, amount: number,
+  payments: DebtPayment[], txs: Transaction[], date: string,
+  extraNote?: string | null): DebtTopUpPlan | string {
+  if (!debt || debt.archived) return 'debt-required';
+  if (!Number.isSafeInteger(amount) || amount <= 0) return 'amount';
+  const stamp = `${date} ထပ် +${amount.toLocaleString('en-US')}`;
+  const extra = extraNote?.trim();
+  const note = [debt.note?.trim(), stamp, extra].filter(Boolean).join(' · ');
+  return { debtId: debt.id, amount, newPrincipal: debt.principal + amount,
+    newRemaining: debtRemaining(debt, payments, txs) + amount, note };
+}
+
 /** Net worth = all non-archived wallet balances + receivable - payable. */
 export function netWorth(wallets: Wallet[], debts: Debt[], payments: DebtPayment[],
   txs: Transaction[]): { walletsTotal: number; receivable: number; payable: number; total: number } {

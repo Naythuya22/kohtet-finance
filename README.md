@@ -85,3 +85,14 @@ edited trips after export (trip version / correction import),
 undo-import + soft-deleted sourceRef reuse, partial handover =
 receivable. Also: delete export file after import, keystore off-laptop
 backup confirmed, single-phone assumption, MMK only.
+
+## v0.5.1 (debt top-up)
+
+- Existing debt card gets "အကြွေး ထပ်ထည့်မည်": principal grows atomically
+  (`TOP_UP_DEBT_SQL`, archived rows untouched), payments untouched, so
+  remaining/totals/net-worth/snapshot stay derived. Settled debt reopens.
+  Date+amount history appended to the note; optional new due date
+  (blank keeps old). Wallet money does not move.
+- New-debt form blocks a duplicate card for same person+direction+unit
+  and jumps to that card's top-up form with the amount prefilled.
+- No schema change (still v5), snapshot still v2.

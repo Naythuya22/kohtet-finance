@@ -75,6 +75,13 @@ export const CREATE_TABLES_SQL = `
       estimated INTEGER NOT NULL DEFAULT 0);
   `;
 
+/** v0.5.1 top-up: principal grows atomically; archived rows never touched.
+ * Params: amount, note, dueDateOrNull (null keeps old), id. */
+export const TOP_UP_DEBT_SQL = `
+  UPDATE debts SET principal = principal + ?, note = ?,
+    due_date = COALESCE(?, due_date)
+  WHERE id = ? AND archived = 0`;
+
 /** v5 backfill: known non-expense category names (owner can re-flag in Settings). */
 export const NON_EXPENSE_BACKFILL_SQL = `
   UPDATE categories SET non_expense='debt_repay'

@@ -15,12 +15,13 @@ import {
   getMeta, listCategories, listDebtPayments, listDebts, listRecurring, listSourceRefs,
   insertMonthSnapshots, listGoalContributions, listGoals, listMonthSnapshots, listTransactions, listWallets,
   setCategoryBudget, setCategoryNonExpense, setMeta, setRecurringActive,
-  softDeleteTransaction, undoDeleteTransaction,
+  softDeleteTransaction, topUpDebt, undoDeleteTransaction,
 } from './src/data/db';
 import {
   budgetRows, buildCsv, compareCategories, dailyTotals, debtRemaining, debtTotals, dueRecurring, goalProgress,
   debtDirectionForCategory, findDuplicate, monthSummary, monthlySeries,
-  monthInsight, netWorth, netWorthSeries, planEntryDebtPayment, shiftMonth, todayYangon, unitProfits,
+  findExistingDebt, monthInsight, netWorth, netWorthSeries, planDebtTopUp, planEntryDebtPayment,
+  shiftMonth, todayYangon, unitProfits,
   daySummary, normalizeDateInput, timeYangon,
   validateTx, walletBalance, weaknesses,
 } from './src/domain/finance';
@@ -1239,6 +1240,10 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
   const [unit, setUnit] = useState<Unit>('personal');
   const [note, setNote] = useState('');
   const [payFor, setPayFor] = useState<number | null>(null);
+  const [topFor, setTopFor] = useState<number | null>(null);
+  const [topText, setTopText] = useState('');
+  const [topDue, setTopDue] = useState('');
+  const [topNote, setTopNote] = useState('');
   const [payText, setPayText] = useState('');
   const [walletId, setWalletId] = useState<number | null>(null);
   const [msg, setMsg] = useState('');
@@ -1251,10 +1256,27 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
     if (!person.trim() || amt === null || amt <= 0) { setMsg('နာမည်နဲ့ ပမာဏ စစ်ပါ'); return; }
     const dueNorm = due.trim() ? normalizeDateInput(due) : null;
     if (due.trim() && !dueNorm) { setMsg('ရက်စွဲ 2027-04-22 သို့မဟုတ် 2027/04/22 ပုံစံ ရိုက်ပါ'); return; }
+    const existing = findExistingDebt(debts, person, dir, unit);
+    if (existing) {
+      setMsg(`${existing.person} စာရင်း ရှိပြီးသား — အပေါ်က ကတ်မှာ "အကြွေး ထပ်ထည့်မည်" နှိပ်ပါနော်`);
+      setTopFor(existing.id); setTopText(amountText); return;
+    }
     await addDebt({ ownerId: DEFAULT_OWNER_ID, person: person.trim(), direction: dir,
       principal: amt, interestRateBp: 0, openedDate: today, dueDate: dueNorm,
       unit, note: note || null, archived: false });
     setPerson(''); setAmountText(''); setDue(''); setNote(''); setMsg('အကြွေး ထည့်ပြီး');
+    await reload();
+  }
+  async function topUp(d: Debt) {
+    const amt = parseAmount(topText);
+    const plan = planDebtTopUp(d, amt ?? 0, payments, txs, today, topNote);
+    if (typeof plan === 'string') { setMsg('ထပ်ထည့်မည့် ပမာဏ စစ်ပါ'); return; }
+    const dueNorm = topDue.trim() ? normalizeDateInput(topDue) : null;
+    if (topDue.trim() && !dueNorm) { setMsg('ရက်စွဲ 2027-04-22 သို့မဟုတ် 2027/04/22 ပုံစံ ရိုက်ပါ'); return; }
+    const changed = await topUpDebt(plan.debtId, plan.amount, plan.note, dueNorm);
+    if (changed !== 1) { setMsg('ထပ်ထည့်လို့ မရပါ — စာရင်း ပြန်စစ်ပါ'); return; }
+    setTopFor(null); setTopText(''); setTopDue(''); setTopNote('');
+    setMsg(`${d.person} အကြွေး ထပ်ထည့်ပြီး — ကျန် ${formatKyat(plan.newRemaining)}`);
     await reload();
   }
   async function pay(d: Debt, full: boolean) {
@@ -1308,9 +1330,34 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
         </View>
         {dueSoon && <Text style={{ color: th.red }}>
           {d.dueDate !== null && d.dueDate < today ? 'ရက်ကျော်နေပြီ' : 'ဆပ်ရမည့်ရက် နီးပြီ'}</Text>}
-        {rem > 0 && payFor !== d.id && (
-          <Pressable style={s.btn} onPress={() => { setPayFor(d.id); setPayText(''); }}>
-            <Text style={s.btnText}>{d.direction === 'i_owe' ? 'ဆပ်မည်' : 'ရပြီ မှတ်မည်'}</Text></Pressable>)}
+        {topFor !== d.id && payFor !== d.id && (
+          <View style={s.row3}>
+            {rem > 0 && (
+              <Pressable style={[s.btn, { flex: 1 }]} onPress={() => { setPayFor(d.id); setPayText(''); }}>
+                <Text style={s.btnText}>{d.direction === 'i_owe' ? 'ဆပ်မည်' : 'ရပြီ မှတ်မည်'}</Text></Pressable>)}
+            <Pressable style={[s.btn, { flex: 1, backgroundColor: th.green2 }]}
+              onPress={() => { setTopFor(d.id); setTopText(''); setTopDue(''); setTopNote(''); }}>
+              <Text style={s.btnText}>အကြွေး ထပ်ထည့်မည်</Text></Pressable>
+          </View>)}
+        {topFor === d.id && (<View style={{ gap: 8 }}>
+          <Text style={s.label}>{d.person} ကို အကြွေး ထပ်ထည့်ရန် (လက်ရှိ ကျန် {formatKyat(rem)})</Text>
+          <TextInput style={s.input} value={topText} onChangeText={setTopText}
+            keyboardType="numeric" placeholder="ထပ်ထည့်မည့် ပမာဏ"
+            placeholderTextColor={th.muted} />
+          <TextInput style={s.input} value={topDue} onChangeText={setTopDue}
+            placeholder="ဆပ်ရမည့်ရက် အသစ် YYYY-MM-DD (မပြောင်းရင် ဗလာ)"
+            placeholderTextColor={th.muted} />
+          <TextInput style={s.input} value={topNote} onChangeText={setTopNote}
+            placeholder="မှတ်ချက် (ရှိရင်)" placeholderTextColor={th.muted} />
+          <View style={s.row3}>
+            <Pressable style={[s.btn, { flex: 1, backgroundColor: th.green2 }]}
+              onPress={() => topUp(d)}>
+              <Text style={s.btnText}>ထပ်ထည့်မည်</Text></Pressable>
+            <Pressable style={[s.btn, { flex: 1 }]} onPress={() => setTopFor(null)}>
+              <Text style={s.btnText}>မလုပ်တော့ပါ</Text></Pressable>
+          </View>
+          <Text style={s.dim}>အိတ်ငွေ မပြောင်းပါ — ကျန်ငွေပဲ တိုးမယ်။ ရက်စွဲနဲ့ ပမာဏ မှတ်ချက်မှာ သိမ်းထားမယ်။</Text>
+        </View>)}
         {rem > 0 && payFor === d.id && (<View style={{ gap: 8 }}>
           <Text style={s.label}>အိတ်</Text>
           <View style={s.chipRow}>{activeWallets.map((w) => {
@@ -1335,6 +1382,7 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
       </View>);
     })}
     <Text style={s.h}>အကြွေး အသစ် ထည့်ရန်</Text>
+    <Text style={s.dim}>ရှိပြီးသား လူဆိုရင် အပေါ်က ကတ်မှာ "အကြွေး ထပ်ထည့်မည်" နှိပ်ပါ — ကတ် အသစ် မဖြစ်ပါ။</Text>
     <TextInput style={s.input} value={person} onChangeText={setPerson}
       placeholder="လူနာမည်" placeholderTextColor={th.muted} />
     <TextInput style={s.input} value={amountText} onChangeText={setAmountText}

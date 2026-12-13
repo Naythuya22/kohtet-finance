@@ -1,7 +1,7 @@
 import * as SQLite from 'expo-sqlite';
 import { collectPages } from '../domain/pagination';
 import type { Category, Debt, DebtPayment, Goal, GoalContribution, MonthSnapshot, NonExpenseKind, Recurring, Transaction, UnitFilter, Wallet } from '../domain/types';
-import { migrate, MONTH_AGGREGATE_SQL, SCHEMA_VERSION } from './schema';
+import { migrate, MONTH_AGGREGATE_SQL, SCHEMA_VERSION, TOP_UP_DEBT_SQL } from './schema';
 
 export { SCHEMA_VERSION };
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
@@ -209,6 +209,13 @@ export async function addDebt(d: Omit<Debt, 'id' | 'createdAt'>): Promise<number
 }
 export async function archiveDebt(id: number): Promise<void> {
   const db = await getDb(); await db.runAsync('UPDATE debts SET archived=1 WHERE id=?', id);
+}
+/** Add more debt to an existing person (v0.5.1). Returns rows changed. */
+export async function topUpDebt(id: number, amount: number, note: string,
+  dueDate: string | null): Promise<number> {
+  const db = await getDb();
+  const r = await db.runAsync(TOP_UP_DEBT_SQL, amount, note, dueDate, id);
+  return r.changes;
 }
 export async function addDebtPayment(pay: Omit<DebtPayment, 'id'>): Promise<number> {
   const db = await getDb();
