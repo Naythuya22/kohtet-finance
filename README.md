@@ -126,3 +126,23 @@ backup confirmed, single-phone assumption, MMK only.
   manual entries unknown — double-count risk); instead Settings ->
   လက်ကျန်ငွေ ညှိရန် previews book vs owner-counted actual cash and books
   only the difference as လက်ကျန် ညှိ (adjust flag) after confirm.
+
+## v0.5.5 (debt type split, schema v6)
+- Debt create/top-up chooses origin (owner-approved sample, toggle-sized
+  segRow like ထွက်ငွေ/ဝင်ငွေ, with a before-save preview of every bucket):
+  payable = ချေးငွေ ယူ (cash wallet +, payable +, net worth same) vs
+  ဈေး အကြွေးဝယ် -> ဆိုင်ပစ္စည်း (inventory asset +, payable +, cash same,
+  net worth same, not expense) vs သုံးဖို့ (real expense category/unit +,
+  payable +, cash same, net worth down). Receivable mirror: ချေးငွေ ပေး
+  (cash -, receivable +) vs အကြွေးရောင်း (real income +, receivable +,
+  cash same). Repay/collect always move cash, never double-count expense.
+- Schema v6: debts.kind (existing cards -> 'legacy', origin unknown, NO
+  retroactive cash/inventory/expense booked; top-up of a legacy or a
+  different kind -> 'mixed'), transactions.non_cash marker for credit
+  rows (walletBalance skips them; monthSummary net stays cash change,
+  profitNet = income - real expense; SQL aggregate mirrors).
+- Inventory asset derived from flagged ကုန်ပစ္စည်း buys + signed
+  ကုန်ပစ္စည်း ညှိ adjustments; in net worth, net-worth series, snapshot
+  totals, report summary rows. Settings -> ကုန်ပစ္စည်း ညှိရန် counts
+  actual stock value and books only the difference after confirm
+  (goods sold/used leave inventory there; no COGS auto-booked).

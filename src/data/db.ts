@@ -1,13 +1,14 @@
 import * as SQLite from 'expo-sqlite';
 import { collectPages } from '../domain/pagination';
-import type { Category, Debt, DebtPayment, Goal, GoalContribution, MonthSnapshot, NonExpenseKind, Recurring, Transaction, UnitFilter, Wallet } from '../domain/types';
+import type { Category, Debt, DebtKind, DebtPayment, Goal, GoalContribution, MonthSnapshot, NonExpenseKind, Recurring, Transaction, UnitFilter, Wallet } from '../domain/types';
 import { migrate, MONTH_AGGREGATE_SQL, SCHEMA_VERSION, TOP_UP_DEBT_SQL } from './schema';
 
 export { SCHEMA_VERSION };
 const nonExpenseSql = (f: NonExpenseKind | null): string | null =>
   f === 'debtRepay' ? 'debt_repay' : f === 'transfer' ? 'transfer'
   : f === 'debtBorrow' ? 'debt_borrow' : f === 'debtLend' ? 'debt_lend'
-  : f === 'debtCollect' ? 'debt_collect' : f === 'adjust' ? 'adjust' : null;
+  : f === 'debtCollect' ? 'debt_collect' : f === 'adjust' ? 'adjust'
+  : f === 'inventory' ? 'inventory' : f === 'inventoryAdjust' ? 'inventory_adjust' : null;
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
 export async function getDb(): Promise<SQLite.SQLiteDatabase> {
@@ -39,7 +40,9 @@ const toCategory = (r: Row): Category => ({ id: r.id as number, ownerId: r.owner
     : r.non_expense === 'debt_borrow' ? 'debtBorrow'
     : r.non_expense === 'debt_lend' ? 'debtLend'
     : r.non_expense === 'debt_collect' ? 'debtCollect'
-    : r.non_expense === 'adjust' ? 'adjust' : null });
+    : r.non_expense === 'adjust' ? 'adjust'
+    : r.non_expense === 'inventory' ? 'inventory'
+    : r.non_expense === 'inventory_adjust' ? 'inventoryAdjust' : null });
 const toTx = (r: Row): Transaction => ({ id: r.id as number, ownerId: r.owner_id as string,
   type: r.type as Transaction['type'], amount: r.amount as number,
   walletId: r.wallet_id as number, toWalletId: r.to_wallet_id as number | null,
@@ -48,7 +51,7 @@ const toTx = (r: Row): Transaction => ({ id: r.id as number, ownerId: r.owner_id
   note: r.note as string | null, payee: r.payee as string | null, photo: r.photo as string | null,
   source: r.source as string, sourceRef: r.source_ref as string | null,
   createdAt: r.created_at as number, updatedAt: r.updated_at as number,
-  deletedAt: r.deleted_at as number | null });
+  deletedAt: r.deleted_at as number | null, nonCash: !!r.non_cash });
 
 export async function listWallets(): Promise<Wallet[]> {
   const db = await getDb();
@@ -68,6 +71,8 @@ export async function listTransactions(): Promise<Transaction[]> {
 }
 export interface MonthAggregate { income: number; expense: number; debtRepay: number;
   debtBorrow: number; debtLend: number; debtCollect: number; adjustNet: number;
+  inventoryBuy: number; inventoryAdjustNet: number;
+  nonCashIncome: number; nonCashExpense: number;
   transfer: number; fees: number; totalOut: number; net: number; count: number }
 /** SQL aggregate twin of domain monthSummary (cross-checked in tests). */
 export async function aggregateMonth(month: string,
@@ -82,10 +87,16 @@ export async function aggregateMonth(month: string,
   const debtLend = (r?.debt_lend as number) ?? 0;
   const debtCollect = (r?.debt_collect as number) ?? 0;
   const adjustNet = (r?.adjust_net as number) ?? 0;
+  const inventoryBuy = (r?.inventory_buy as number) ?? 0;
+  const inventoryAdjustNet = (r?.inventory_adjust_net as number) ?? 0;
+  const nonCashIncome = (r?.non_cash_income as number) ?? 0;
+  const nonCashExpense = (r?.non_cash_expense as number) ?? 0;
   const totalOut = expense + debtRepay + transfer;
   return { income, expense, debtRepay, debtBorrow, debtLend, debtCollect, adjustNet,
+    inventoryBuy, inventoryAdjustNet, nonCashIncome, nonCashExpense,
     transfer, fees: (r?.fees as number) ?? 0, totalOut,
-    net: income - totalOut + debtBorrow + debtCollect - debtLend + adjustNet,
+    net: income - totalOut + debtBorrow + debtCollect - debtLend + adjustNet
+      - nonCashIncome + nonCashExpense,
     count: (r?.tx_count as number) ?? 0 };
 }
 export async function addWallet(w: Omit<Wallet, 'id' | 'createdAt'>): Promise<number> {
@@ -112,10 +123,10 @@ export async function archiveCategory(id: number): Promise<void> {
 export async function addTransaction(t: Omit<Transaction, 'id' | 'createdAt' | 'updatedAt' | 'deletedAt'>): Promise<number> {
   const db = await getDb(); const now = Date.now();
   const r = await db.runAsync(
-    `INSERT INTO transactions(owner_id,type,amount,wallet_id,to_wallet_id,category_id,fee,unit,date,note,payee,photo,source,source_ref,created_at,updated_at)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO transactions(owner_id,type,amount,wallet_id,to_wallet_id,category_id,fee,unit,date,note,payee,photo,source,source_ref,non_cash,created_at,updated_at)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     t.ownerId, t.type, t.amount, t.walletId, t.toWalletId, t.categoryId, t.fee, t.unit ?? 'personal', t.date,
-    t.note, t.payee, t.photo, t.source, t.sourceRef, now, now);
+    t.note, t.payee, t.photo, t.source, t.sourceRef, t.nonCash ? 1 : 0, now, now);
   return r.lastInsertRowId;
 }
 export async function softDeleteTransaction(id: number): Promise<void> {
@@ -160,15 +171,17 @@ export async function replaceAll(data: Partial<ExportData> & Pick<ExportData,'wa
       c.id, c.ownerId, c.name, c.kind, c.icon, c.color, c.budget ?? 0, c.archived ? 1 : 0, c.sort, c.createdAt,
       nonExpenseSql(c.nonExpense));
     for (const t of data.transactions) await db.runAsync(
-      `INSERT INTO transactions(id,owner_id,type,amount,wallet_id,to_wallet_id,category_id,fee,unit,date,note,payee,photo,source,source_ref,created_at,updated_at,deleted_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO transactions(id,owner_id,type,amount,wallet_id,to_wallet_id,category_id,fee,unit,date,note,payee,photo,source,source_ref,non_cash,created_at,updated_at,deleted_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       t.id, t.ownerId, t.type, t.amount, t.walletId, t.toWalletId, t.categoryId, t.fee, t.unit ?? 'personal', t.date,
-      t.note, t.payee, t.photo, t.source, t.sourceRef, t.createdAt, t.updatedAt, t.deletedAt);
+      t.note, t.payee, t.photo, t.source, t.sourceRef, t.nonCash ? 1 : 0,
+      t.createdAt, t.updatedAt, t.deletedAt);
     for (const d of data.debts ?? []) await db.runAsync(
-      `INSERT INTO debts(id,owner_id,person,direction,principal,interest_rate_bp,opened_date,due_date,unit,note,archived,created_at)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO debts(id,owner_id,person,direction,principal,interest_rate_bp,opened_date,due_date,unit,note,archived,created_at,kind)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       d.id, d.ownerId, d.person, d.direction, d.principal, d.interestRateBp ?? 0,
-      d.openedDate, d.dueDate, d.unit ?? 'personal', d.note, d.archived ? 1 : 0, d.createdAt);
+      d.openedDate, d.dueDate, d.unit ?? 'personal', d.note, d.archived ? 1 : 0,
+      d.createdAt, d.kind ?? 'legacy');
     for (const p of data.debtPayments ?? []) await db.runAsync(
       'INSERT INTO debt_payments(id,owner_id,debt_id,transaction_id,amount,date) VALUES(?,?,?,?,?,?)',
       p.id, p.ownerId, p.debtId, p.transactionId, p.amount, p.date);
@@ -198,7 +211,9 @@ const toDebt = (r: Row): Debt => ({ id: r.id as number, ownerId: r.owner_id as s
   principal: r.principal as number, interestRateBp: (r.interest_rate_bp as number) ?? 0,
   openedDate: r.opened_date as string, dueDate: r.due_date as string | null,
   unit: ((r.unit as string) ?? 'personal') as Debt['unit'], note: r.note as string | null,
-  archived: !!r.archived, createdAt: r.created_at as number });
+  archived: !!r.archived, createdAt: r.created_at as number,
+  kind: (['loan','tradeInventory','tradeExpense','lend','creditSale','mixed']
+    .includes(r.kind as string) ? r.kind : 'legacy') as DebtKind });
 const toDebtPayment = (r: Row): DebtPayment => ({ id: r.id as number,
   ownerId: r.owner_id as string, debtId: r.debt_id as number,
   transactionId: r.transaction_id as number | null, amount: r.amount as number,
@@ -221,10 +236,11 @@ export async function listDebtPayments(): Promise<DebtPayment[]> {
 export async function addDebt(d: Omit<Debt, 'id' | 'createdAt'>): Promise<number> {
   const db = await getDb();
   const r = await db.runAsync(
-    `INSERT INTO debts(owner_id,person,direction,principal,interest_rate_bp,opened_date,due_date,unit,note,archived,created_at)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO debts(owner_id,person,direction,principal,interest_rate_bp,opened_date,due_date,unit,note,archived,created_at,kind)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
     d.ownerId, d.person, d.direction, d.principal, d.interestRateBp, d.openedDate,
-    d.dueDate, d.unit ?? 'personal', d.note, d.archived ? 1 : 0, Date.now());
+    d.dueDate, d.unit ?? 'personal', d.note, d.archived ? 1 : 0, Date.now(),
+    d.kind ?? 'legacy');
   return r.lastInsertRowId;
 }
 export async function archiveDebt(id: number): Promise<void> {
@@ -232,9 +248,9 @@ export async function archiveDebt(id: number): Promise<void> {
 }
 /** Add more debt to an existing person (v0.5.1). Returns rows changed. */
 export async function topUpDebt(id: number, amount: number, note: string,
-  dueDate: string | null): Promise<number> {
+  dueDate: string | null, kind: DebtKind = 'mixed'): Promise<number> {
   const db = await getDb();
-  const r = await db.runAsync(TOP_UP_DEBT_SQL, amount, note, dueDate, id);
+  const r = await db.runAsync(TOP_UP_DEBT_SQL, amount, note, dueDate, kind, id);
   return r.changes;
 }
 export async function addDebtPayment(pay: Omit<DebtPayment, 'id'>): Promise<number> {

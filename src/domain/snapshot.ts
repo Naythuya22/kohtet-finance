@@ -29,7 +29,7 @@ export function buildSnapshot(data: SnapshotData, opts: { exportedAt: string; to
   const walletName = (id: number | null) => wallets.find((w) => w.id === id)?.name ?? null;
   const catName = (id: number | null) => categories.find((c) => c.id === id)?.name ?? null;
   const currentMonth = opts.today.slice(0, 7);
-  const nw = netWorth(wallets, debts, debtPayments, txs);
+  const nw = netWorth(wallets, debts, debtPayments, txs, categories);
 
   return {
     app: 'kohtet-finance',
@@ -42,6 +42,7 @@ export function buildSnapshot(data: SnapshotData, opts: { exportedAt: string; to
     currency: 'MMK',
     totals: {
       walletsTotal: nw.walletsTotal,
+      inventory: nw.inventory,
       receivable: nw.receivable,
       payable: nw.payable,
       netWorth: nw.total,
@@ -59,7 +60,10 @@ export function buildSnapshot(data: SnapshotData, opts: { exportedAt: string; to
       return {
         month, income: s.income, expense: s.expense, debtRepay: s.debtRepay,
         debtBorrow: s.debtBorrow, debtLend: s.debtLend, debtCollect: s.debtCollect,
-        adjustNet: s.adjustNet,
+        adjustNet: s.adjustNet, inventoryBuy: s.inventoryBuy,
+        inventoryAdjustNet: s.inventoryAdjustNet,
+        nonCashIncome: s.nonCashIncome, nonCashExpense: s.nonCashExpense,
+        profitNet: s.profitNet,
         transfer: s.transfer, totalOut: s.totalOut, fees: s.fees, net: s.net,
         byUnit: unitProfits(txs, month, categories),
         byNote: noteGroups(txs, month, 'all', categories),
@@ -73,6 +77,7 @@ export function buildSnapshot(data: SnapshotData, opts: { exportedAt: string; to
         const remaining = debtRemaining(d, debtPayments, txs);
         return {
           id: d.id, person: d.person, direction: d.direction, unit: d.unit,
+          kind: d.kind ?? 'legacy',
           principal: d.principal, paid: d.principal - remaining, remaining,
           openedDate: d.openedDate, dueDate: d.dueDate, note: d.note,
         };
@@ -92,7 +97,7 @@ export function buildSnapshot(data: SnapshotData, opts: { exportedAt: string; to
         id: t.id, date: t.date, time: timeYangon(t.createdAt), type: t.type, unit: t.unit,
         wallet: walletName(t.walletId), toWallet: walletName(t.toWalletId),
         category: catName(t.categoryId), amount: t.amount, fee: t.fee,
-        payee: t.payee, note: t.note, source: t.source,
+        payee: t.payee, note: t.note, source: t.source, nonCash: !!t.nonCash,
       })),
   };
 }

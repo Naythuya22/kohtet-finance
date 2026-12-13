@@ -203,7 +203,7 @@ describe('stage3', () => {
   it('netWorth = wallets + receivable - payable', () => {
     const r = netWorth([wallet(1, 2000000)], [debt({ principal: 500000 }),
       debt({ id: 2, direction: 'owe_me', principal: 350000 })], [], []);
-    expect(r).toEqual({ walletsTotal: 2000000, receivable: 350000, payable: 500000, total: 1850000 });
+    expect(r).toEqual({ walletsTotal: 2000000, inventory: 0, receivable: 350000, payable: 500000, total: 1850000 });
   });
   it('netWorthSeries respects month-end dates', () => {
     const s = netWorthSeries([wallet(1, 100000)], [], [],

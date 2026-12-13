@@ -5,7 +5,7 @@ import { DEFAULT_OWNER_ID } from '../domain/types';
  * migration and the SQL aggregates run in jest against node:sqlite.
  * db.ts passes the real expo database (same async shape).
  */
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 export interface DbLike {
   execAsync(sql: string): Promise<void>;
@@ -35,6 +35,7 @@ export const CREATE_TABLES_SQL = `
       fee INTEGER NOT NULL DEFAULT 0, unit TEXT NOT NULL DEFAULT 'personal', date TEXT NOT NULL,
       note TEXT, payee TEXT, photo TEXT,
       source TEXT NOT NULL DEFAULT 'manual', source_ref TEXT,
+      non_cash INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_tx_source_ref ON transactions(source_ref)
       WHERE source_ref IS NOT NULL AND deleted_at IS NULL;
@@ -45,7 +46,7 @@ export const CREATE_TABLES_SQL = `
       person TEXT NOT NULL, direction TEXT NOT NULL, principal INTEGER NOT NULL,
       interest_rate_bp INTEGER NOT NULL DEFAULT 0, opened_date TEXT NOT NULL,
       due_date TEXT, note TEXT, archived INTEGER NOT NULL DEFAULT 0,
-      created_at INTEGER NOT NULL);
+      created_at INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'legacy');
     CREATE TABLE IF NOT EXISTS debt_payments (
       id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL DEFAULT '${DEFAULT_OWNER_ID}',
       debt_id INTEGER NOT NULL REFERENCES debts(id), transaction_id INTEGER,
@@ -79,7 +80,7 @@ export const CREATE_TABLES_SQL = `
  * Params: amount, note, dueDateOrNull (null keeps old), id. */
 export const TOP_UP_DEBT_SQL = `
   UPDATE debts SET principal = principal + ?, note = ?,
-    due_date = COALESCE(?, due_date)
+    due_date = COALESCE(?, due_date), kind = ?
   WHERE id = ? AND archived = 0`;
 
 /** v5 backfill: known non-expense category names (owner can re-flag in Settings). */
@@ -96,6 +97,10 @@ export const NON_EXPENSE_BACKFILL_SQL = `
     WHERE non_expense IS NULL AND TRIM(name)='အကြွေးရ';
   UPDATE categories SET non_expense='adjust'
     WHERE non_expense IS NULL AND TRIM(name)='လက်ကျန် ညှိ';
+  UPDATE categories SET non_expense='inventory'
+    WHERE non_expense IS NULL AND TRIM(name)='ကုန်ပစ္စည်း';
+  UPDATE categories SET non_expense='inventory_adjust'
+    WHERE non_expense IS NULL AND TRIM(name)='ကုန်ပစ္စည်း ညှိ';
 `;
 
 type Row = Record<string, unknown>;
@@ -115,6 +120,13 @@ export async function migrate(db: DbLike): Promise<void> {
   // Balances are derived from transactions, which this never touches.
   if (!catCols.some((c) => c.name === 'non_expense'))
     await db.execAsync('ALTER TABLE categories ADD COLUMN non_expense TEXT');
+  // v6 (v0.5.5): debt origin kind + non-cash tx marker. Existing debts
+  // become 'legacy' (origin unknown) — no cash/inventory/expense is
+  // retroactively booked for them; balances stay exactly as derived.
+  if (!txCols.some((c) => c.name === 'non_cash'))
+    await db.execAsync('ALTER TABLE transactions ADD COLUMN non_cash INTEGER NOT NULL DEFAULT 0');
+  if (!debtCols.some((c) => c.name === 'kind'))
+    await db.execAsync("ALTER TABLE debts ADD COLUMN kind TEXT NOT NULL DEFAULT 'legacy'");
   await db.execAsync(NON_EXPENSE_BACKFILL_SQL);
   await db.runAsync(
     "INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -134,6 +146,13 @@ export const MONTH_AGGREGATE_SQL = `
     COALESCE(SUM(CASE WHEN c.non_expense='debt_collect' THEN t.amount END),0) AS debt_collect,
     COALESCE(SUM(CASE WHEN c.non_expense='adjust' AND t.type='income' THEN t.amount
       WHEN c.non_expense='adjust' THEN -t.amount END),0) AS adjust_net,
+    COALESCE(SUM(CASE WHEN c.non_expense='inventory' THEN t.amount END),0) AS inventory_buy,
+    COALESCE(SUM(CASE WHEN c.non_expense='inventory_adjust' AND t.type='income' THEN t.amount
+      WHEN c.non_expense='inventory_adjust' THEN -t.amount END),0) AS inventory_adjust_net,
+    COALESCE(SUM(CASE WHEN t.non_cash=1 AND t.type='income' AND c.non_expense IS NULL
+      THEN t.amount END),0) AS non_cash_income,
+    COALESCE(SUM(CASE WHEN t.non_cash=1 AND t.type='expense' AND c.non_expense IS NULL
+      THEN t.amount END),0) AS non_cash_expense,
     COALESCE(SUM(CASE WHEN t.type='expense' AND c.non_expense IS NULL THEN t.amount END),0)
       + COALESCE(SUM(CASE WHEN t.type='transfer' THEN t.fee END),0) AS expense,
     COALESCE(SUM(CASE WHEN t.type='expense' AND c.non_expense='debt_repay' THEN t.amount END),0) AS debt_repay,

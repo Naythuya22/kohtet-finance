@@ -22,11 +22,12 @@ export function parseBackup(json: string): BackupPayload | null {
     for (const t of p.transactions) {
       if (!Number.isSafeInteger(t.amount) || t.amount <= 0) return null;
     }
-    for (const t of p.transactions) if (!t.unit) t.unit = 'personal';
+    for (const t of p.transactions) { if (!t.unit) t.unit = 'personal';
+      t.nonCash = !!t.nonCash; }
     for (const c of p.categories) {
       if (typeof c.budget !== 'number') c.budget = 0;
       // Pre-v5 backup: restore the flag from the category name.
-      if (!['debtRepay','transfer','debtBorrow','debtLend','debtCollect','adjust'].includes(c.nonExpense ?? ''))
+      if (!['debtRepay','transfer','debtBorrow','debtLend','debtCollect','adjust','inventory','inventoryAdjust'].includes(c.nonExpense ?? ''))
         c.nonExpense = defaultNonExpense(c.name ?? '');
     }
     if (!Array.isArray(p.debts)) p.debts = [];
@@ -35,7 +36,9 @@ export function parseBackup(json: string): BackupPayload | null {
     if (!Array.isArray(p.goals)) p.goals = [];
     if (!Array.isArray(p.goalContributions)) p.goalContributions = [];
     if (!Array.isArray(p.monthSnapshots)) p.monthSnapshots = [];
-    for (const d of p.debts) if (!d.unit) d.unit = 'personal';
+    for (const d of p.debts) { if (!d.unit) d.unit = 'personal';
+      if (!['loan','tradeInventory','tradeExpense','lend','creditSale','mixed']
+        .includes(d.kind ?? '')) d.kind = 'legacy'; }
     return p;
   } catch { return null; }
 }

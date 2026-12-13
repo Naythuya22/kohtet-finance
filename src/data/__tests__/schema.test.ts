@@ -76,7 +76,7 @@ function v4Fixture() {
   return db;
 }
 
-describeSqlite('schema v5 migration (v4 fixture)', () => {
+describeSqlite('schema v6 migration (v4 fixture)', () => {
   it('balance unchanged, flags backfilled, month_snapshots created', async () => {
     const db = v4Fixture();
     const before1 = db.prepare(balanceSql).get(1).bal;
@@ -95,7 +95,7 @@ describeSqlite('schema v5 migration (v4 fixture)', () => {
       .get()).toBeTruthy();
     expect(db.prepare("SELECT value FROM meta WHERE key='schema_version'").get().value)
       .toBe(String(SCHEMA_VERSION));
-    expect(SCHEMA_VERSION).toBe(5);
+    expect(SCHEMA_VERSION).toBe(6);
     // Idempotent: migrating again changes nothing.
     await migrate(adapter(db));
     expect(db.prepare(balanceSql).get(1).bal).toBe(before1);
@@ -178,16 +178,49 @@ describeSqlite('schema v5 migration (v4 fixture)', () => {
     db.exec(`INSERT INTO debts(id,person,direction,principal,opened_date,due_date,note,archived,created_at)
       VALUES(1,'ကိုမျိုး','i_owe',5000000,'2026-12-01','2026-12-15','ပထမ',0,0),
              (2,'ပိတ်ပြီး','i_owe',9000,'2026-12-01',NULL,NULL,1,0)`);
-    let r = db.prepare(TOP_UP_DEBT_SQL).run(1000000, 'ပထမ · 2026-12-13 ထပ် +1,000,000', null, 1);
+    let r = db.prepare(TOP_UP_DEBT_SQL).run(1000000, 'ပထမ · 2026-12-13 ထပ် +1,000,000', null, 'mixed', 1);
     expect(r.changes).toBe(1);
     let row = db.prepare('SELECT principal,due_date,note FROM debts WHERE id=1').get();
     expect(row).toMatchObject({ principal: 6000000, due_date: '2026-12-15' });
-    r = db.prepare(TOP_UP_DEBT_SQL).run(500000, row.note, '2027-01-15', 1);
+    r = db.prepare(TOP_UP_DEBT_SQL).run(500000, row.note, '2027-01-15', 'mixed', 1);
     expect(r.changes).toBe(1);
     row = db.prepare('SELECT principal,due_date FROM debts WHERE id=1').get();
     expect(row).toMatchObject({ principal: 6500000, due_date: '2027-01-15' });
-    r = db.prepare(TOP_UP_DEBT_SQL).run(1000, 'x', null, 2);
+    r = db.prepare(TOP_UP_DEBT_SQL).run(1000, 'x', null, 'mixed', 2);
     expect(r.changes).toBe(0);
     expect(db.prepare('SELECT principal FROM debts WHERE id=2').get().principal).toBe(9000);
+  });
+
+  it('v6: existing debts legacy, non_cash default 0, balances untouched', async () => {
+    const db = v4Fixture();
+    db.exec(`INSERT INTO debts(id,person,direction,principal,opened_date,created_at)
+      VALUES(1,'ဆိုင်ရှင်','i_owe',6375500,'2026-12-01',0)`);
+    const before = db.prepare(balanceSql).get(1).bal;
+    await migrate(adapter(db));
+    const d = db.prepare('SELECT kind, principal FROM debts WHERE id=1').get();
+    expect(d).toEqual({ kind: 'legacy', principal: 6375500 });
+    const nc = db.prepare(
+      'SELECT COUNT(*) AS n FROM transactions WHERE non_cash != 0').get();
+    expect(nc.n).toBe(0);
+    expect(db.prepare(balanceSql).get(1).bal).toBe(before);
+    await migrate(adapter(db)); // idempotent
+    expect(db.prepare('SELECT kind FROM debts WHERE id=1').get().kind).toBe('legacy');
+  });
+
+  it('v6 aggregate: inventory + non-cash credit rows split from cash net', async () => {
+    const db = v4Fixture();
+    await migrate(adapter(db));
+    db.exec(`INSERT INTO categories(id,name,kind,created_at,non_expense) VALUES
+      (5,'ကုန်ပစ္စည်း','expense',0,'inventory');
+      INSERT INTO transactions(id,type,amount,wallet_id,category_id,fee,date,non_cash,created_at,updated_at) VALUES
+      (10,'expense',100000,1,5,0,'2026-12-13',1,0,0),
+      (11,'expense',50000,1,1,0,'2026-12-13',1,0,0),
+      (12,'income',80000,1,4,0,'2026-12-13',1,0,0)`);
+    const agg = db.prepare(MONTH_AGGREGATE_SQL).get('2026-12', 'all', 'all');
+    expect(agg.inventory_buy).toBe(100000);
+    expect(agg.non_cash_expense).toBe(50000);
+    expect(agg.non_cash_income).toBe(80000);
+    expect(agg.expense).toBe(4185000 + 500 + 50000);
+    expect(agg.income).toBe(9000000 + 80000);
   });
 });

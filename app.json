@@ -8,7 +8,7 @@
         "android.permission.USE_FINGERPRINT",
         "android.permission.POST_NOTIFICATIONS"
       ],
-      "versionCode": 17,
+      "versionCode": 18,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#23955C"
@@ -31,6 +31,6 @@
     ],
     "slug": "kohtet-finance",
     "userInterfaceStyle": "automatic",
-    "version": "0.5.4"
+    "version": "0.5.5"
   }
 }

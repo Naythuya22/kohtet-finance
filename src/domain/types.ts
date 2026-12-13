@@ -10,7 +10,7 @@ export interface Wallet {
   archived: boolean; sort: number; createdAt: number;
 }
 /** v0.5.0: expense-kind categories that are not real spending. */
-export type NonExpenseKind = 'debtRepay' | 'transfer' | 'debtBorrow' | 'debtLend' | 'debtCollect' | 'adjust';
+export type NonExpenseKind = 'debtRepay' | 'transfer' | 'debtBorrow' | 'debtLend' | 'debtCollect' | 'adjust' | 'inventory' | 'inventoryAdjust';
 export interface Category {
   id: number; ownerId: string; name: string; kind: CategoryKind;
   icon: string | null; color: string | null; budget: number; archived: boolean;
@@ -25,6 +25,8 @@ export function defaultNonExpense(name: string): NonExpenseKind | null {
   if (n === 'အကြွေးပေး') return 'debtLend';
   if (n === 'အကြွေးရ') return 'debtCollect';
   if (n === 'လက်ကျန် ညှိ') return 'adjust';
+  if (n === 'ကုန်ပစ္စည်း') return 'inventory';
+  if (n === 'ကုန်ပစ္စည်း ညှိ') return 'inventoryAdjust';
   if (n === 'ငွေလွဲ' || n === 'အဆင်းပေး' || n === 'လွှဲငွေ') return 'transfer';
   return null;
 }
@@ -40,15 +42,21 @@ export interface Transaction {
   fee: number; unit: Unit; date: string; note: string | null; payee: string | null;
   photo: string | null; source: string; sourceRef: string | null;
   createdAt: number; updatedAt: number; deletedAt: number | null;
+  /** v0.5.5: booked without cash moving (credit buy/sale, inventory). */
+  nonCash?: boolean;
 }
 export const DEFAULT_OWNER_ID = 'owner-1';
 
 export type DebtDirection = 'owe_me' | 'i_owe';
+/** v0.5.5 debt origin. legacy = pre-v0.5.5 card, origin unknown —
+ *  migration never guesses it and never moves cash/inventory for it. */
+export type DebtKind = 'loan' | 'tradeInventory' | 'tradeExpense'
+  | 'lend' | 'creditSale' | 'mixed' | 'legacy';
 export interface Debt {
   id: number; ownerId: string; person: string; direction: DebtDirection;
   principal: number; interestRateBp: number; openedDate: string;
   dueDate: string | null; unit: Unit; note: string | null;
-  archived: boolean; createdAt: number;
+  archived: boolean; createdAt: number; kind?: DebtKind;
 }
 export interface DebtPayment {
   id: number; ownerId: string; debtId: number; transactionId: number | null;

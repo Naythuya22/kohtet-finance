@@ -12,6 +12,7 @@ describe('daySummary', () => {
       '2026-12-11');
     expect(d).toEqual({ date: '2026-12-11', income: 5000, expense: 2100, debtRepay: 0,
       debtBorrow: 0, debtLend: 0, debtCollect: 0, adjustNet: 0,
+      inventoryBuy: 0, nonCashIncome: 0, nonCashExpense: 0,
       transfer: 0, totalOut: 2100, net: 2900, count: 3 });
   });
 });

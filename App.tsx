@@ -22,12 +22,14 @@ import {
   debtDirectionForCategory, findDuplicate, monthSummary, monthlySeries,
   findExistingDebt, monthInsight, netWorth, netWorthSeries, planDebtTopUp, planEntryDebtPayment,
   shiftMonth, todayYangon, unitProfits,
-  daySummary, debtCashTx, normalizeDateInput, planCashAdjustment, timeYangon,
+  daySummary, debtCashTx, debtEntryPreview, debtEntryTx, DEBT_KIND_LABEL,
+  inventoryTotal, nextDebtKind, normalizeDateInput, planCashAdjustment, timeYangon,
+  type DebtEntryKind,
   validateTx, walletBalance, weaknesses,
 } from './src/domain/finance';
 import { formatKyat, lakhLabel, parseAmount } from './src/domain/money';
 import {
-  DEFAULT_OWNER_ID, type Category, type Debt, type DebtDirection, type DebtPayment,
+  DEFAULT_OWNER_ID, type Category, type Debt, type DebtDirection, type DebtKind, type DebtPayment,
   type Goal, type GoalContribution, type Recurring, type Transaction, type TxType, type Unit, type UnitFilter, type Wallet,
 } from './src/domain/types';
 import { hasPin, setPin, tryBiometric, verifyPin } from './src/services/auth';
@@ -496,14 +498,16 @@ function Home({ ctx, s }: { ctx: Ctx; s: Styles }) {
         <Text style={[s.rowText, { flex: 1 }]}>{w.name}</Text>
         <Text style={s.rowText}>{formatKyat(walletBalance(w, txs))}</Text>
       </View>))}
-    {(() => { const nw = netWorth(wallets, ctx.debts, ctx.payments, txs);
+    {(() => { const nw = netWorth(wallets, ctx.debts, ctx.payments, txs, cats);
       const active = ctx.goals.filter((g) => !g.archived);
       return (<>
       <Pressable style={s.card} onPress={() => ctx.openScreen('networth')}>
         <Text style={s.h2}>အသားတင် ပိုင်ဆိုင်မှု</Text>
         <Text style={[s.bigNum2, { color: nw.total >= 0 ? th.green2 : th.red }]}>
           {formatKyat(nw.total)} ကျပ်</Text>
-        <Text style={s.dim}>အိတ် {formatKyat(nw.walletsTotal)} + ရစရာ {formatKyat(nw.receivable)}
+        <Text style={s.dim}>အိတ် {formatKyat(nw.walletsTotal)}
+          {nw.inventory !== 0 ? ` + ကုန်ပစ္စည်း ${formatKyat(nw.inventory)}` : ''}
+          {' '}+ ရစရာ {formatKyat(nw.receivable)}
           {' '}− ပေးစရာ {formatKyat(nw.payable)} · နှိပ်ပြီး ဇယား ကြည့်ရန်</Text>
       </Pressable>
       <Pressable style={s.card} onPress={() => ctx.openScreen('goals')}>
@@ -613,7 +617,8 @@ function AddScreen({ ctx, s, onDone }: { ctx: Ctx; s: Styles; onDone: () => void
   const amount = digits ? Number(digits) : 0;
   const activeWallets = wallets.filter((w) => !w.archived);
   const activeCats = cats.filter((c) => !c.archived && c.kind === type &&
-    c.nonExpense !== 'debtBorrow' && c.nonExpense !== 'debtLend' && c.nonExpense !== 'adjust');
+    c.nonExpense !== 'debtBorrow' && c.nonExpense !== 'debtLend' && c.nonExpense !== 'adjust'
+    && c.nonExpense !== 'inventory' && c.nonExpense !== 'inventoryAdjust');
   const selectedCat = cats.find((c) => c.id === categoryId) ?? null;
   const debtDir = debtDirectionForCategory(selectedCat?.name, type);
   const eligibleDebts = debtDir ? debts.filter((d) => !d.archived &&
@@ -972,6 +977,9 @@ function Report({ ctx, s }: { ctx: Ctx; s: Styles }) {
         ...(summary.debtBorrow > 0 ? [['အကြွေးယူ', summary.debtBorrow, th.muted, false]] : []),
         ...(summary.debtLend > 0 ? [['အကြွေးပေး', summary.debtLend, th.muted, false]] : []),
         ...(summary.debtCollect > 0 ? [['အကြွေးရ', summary.debtCollect, th.muted, false]] : []),
+        ...(summary.inventoryBuy > 0 ? [['ကုန်ပစ္စည်း အကြွေးဝယ်', summary.inventoryBuy, th.muted, false]] : []),
+        ...(summary.nonCashExpense > 0 ? [['အထဲက အကြွေးဝယ် ကုန်ကျစရိတ်', summary.nonCashExpense, th.muted, false]] : []),
+        ...(summary.nonCashIncome > 0 ? [['အထဲက အကြွေးရောင်း ဝင်ငွေ', summary.nonCashIncome, th.muted, false]] : []),
         ['အကြွေးဆပ်', summary.debtRepay, th.muted, false],
         ['ငွေလွဲ', summary.transfer, th.muted, false],
         ...(summary.adjustNet !== 0 ? [['လက်ကျန် ညှိ', summary.adjustNet, th.muted, true]] : []),
@@ -992,6 +1000,7 @@ function Settings({ ctx, s, dark, bioOn, setDark, setBio }:
   const { th, wallets, cats, txs, reload } = ctx;
   const [adjWallet, setAdjWallet] = useState<number | null>(null);
   const [adjText, setAdjText] = useState('');
+  const [invText, setInvText] = useState('');
   const [msg, setMsg] = useState('');
   const [open, setOpen] = useState<string | null>(null);
   const [name, setName] = useState('ကိုထက်');
@@ -1204,6 +1213,38 @@ function Settings({ ctx, s, dark, bioOn, setDark, setBio }:
               } }]);
           }}><Text style={s.btnText}>အတည်ပြုပြီး ညှိမည်</Text></Pressable>
         </View>); })()}
+      <Row icon="▤" color="#7E97B8" label="ကုန်ပစ္စည်း ညှိရန်"
+        sub="ဆိုင်ပစ္စည်း အမှန်တန်ဖိုးနဲ့ စာရင်း တိုက်ရန်" k="invadjust" />
+      {open === 'invadjust' && (() => {
+        const book = inventoryTotal(txs, cats);
+        const actual = invText.trim() ? parseAmount(invText) : null;
+        const plan = actual !== null ? planCashAdjustment(book, actual) : null;
+        const sel = wallets.filter((w) => !w.archived)[0];
+        return (<View style={s.subPanel}>
+          <Text style={s.dim}>ပစ္စည်း ရောင်းပြီး/သုံးပြီး လျော့သွားရင် လက်ရှိ ပစ္စည်း တန်ဖိုး အမှန်ကို ရိုက်ပါ — ကွာခြားချက်ကိုပဲ ညှိစာရင်း ထည့်မယ်၊ ငွေသားနဲ့ ဝင်ငွေ/ကုန်ကျစရိတ် မပြောင်းပါ။</Text>
+          <Text style={s.rowText}>စာရင်းထဲ ကုန်ပစ္စည်း: {formatKyat(book)} ကျပ်</Text>
+          <TextInput style={s.input} value={invText} onChangeText={setInvText}
+            keyboardType="numeric" placeholder="ပစ္စည်း တန်ဖိုး အမှန်"
+            placeholderTextColor={th.muted} />
+          {actual !== null && (plan
+            ? <Text style={s.rowText}>ညှိပြီးရင်: {formatKyat(actual)} ကျပ်
+                ({plan.diff > 0 ? '+' : ''}{formatKyat(plan.diff)})</Text>
+            : <Text style={s.rowText}>စာရင်းနဲ့ ကိုက်နေပြီ — ညှိစရာ မလိုပါ</Text>)}
+          <Pressable style={s.btn} onPress={() => {
+            if (!sel || !plan || actual === null) { setMsg('ပမာဏ စစ်ပါ'); return; }
+            Alert.alert('ကုန်ပစ္စည်း ညှိမလား?',
+              `${formatKyat(book)} → ${formatKyat(actual)} ကျပ် (${plan.diff > 0 ? '+' : ''}${formatKyat(plan.diff)})`,
+              [{ text: 'မလုပ်ပါ' }, { text: 'ညှိမည်', onPress: async () => {
+                const catId = await ensureFlagCategory(cats, 'ကုန်ပစ္စည်း ညှိ', plan.type, 'inventoryAdjust');
+                await addTransaction({ ownerId: DEFAULT_OWNER_ID, type: plan.type,
+                  amount: plan.amount, walletId: sel.id, toWalletId: null,
+                  categoryId: catId, fee: 0, unit: 'shop', date: todayYangon(),
+                  note: 'ကုန်ပစ္စည်း ညှိ', payee: null, photo: null,
+                  source: 'adjust', sourceRef: null, nonCash: true });
+                setInvText(''); setMsg('ကုန်ပစ္စည်း ညှိပြီး'); await reload();
+              } }]);
+          }}><Text style={s.btnText}>အတည်ပြုပြီး ညှိမည်</Text></Pressable>
+        </View>); })()}
       <Row icon="◆" color="#B98F96" label="အမျိုးအစားများ"
         sub={`${cats.filter((c) => !c.archived).length} မျိုး`} k="cats" />
       {open === 'cats' && (<View style={s.subPanel}>
@@ -1239,7 +1280,8 @@ function Settings({ ctx, s, dark, bioOn, setDark, setBio }:
                 await setCategoryBudget(c.id, n); await reload(); setMsg('ဘတ်ဂျက် သိမ်းပြီး');
               }}><Text style={s.btnText}>သိမ်း</Text></Pressable>
             </View>)}
-            {c.kind === 'expense' && (<Pressable style={s.smallBtn} onPress={async () => {
+            {c.kind === 'expense' && (!c.nonExpense || c.nonExpense === 'debtRepay'
+              || c.nonExpense === 'transfer') && (<Pressable style={s.smallBtn} onPress={async () => {
               const next = c.nonExpense === null ? 'debtRepay'
                 : c.nonExpense === 'debtRepay' ? 'transfer' : null;
               await setCategoryNonExpense(c.id, next); await reload();
@@ -1312,9 +1354,77 @@ function ScreenHead({ ctx, s, title }: { ctx: Ctx; s: Styles; title: string }) {
     <Text style={s.title}>{title}</Text><View style={{ width: 52 }} /></View>);
 }
 
+function DebtKindPicker({ ctx, s, direction, kind, setKind, catId, setCatId, amount }:
+  { ctx: Ctx; s: Styles; direction: DebtDirection; kind: DebtEntryKind;
+    setKind: (k: DebtEntryKind) => void; catId: number | null;
+    setCatId: (id: number | null) => void; amount: number }) {
+  const { th, cats } = ctx;
+  const entry = debtEntryTx(direction, kind);
+  const realCats = entry.needsCategory
+    ? cats.filter((c) => !c.archived && c.kind === entry.needsCategory && !c.nonExpense)
+    : [];
+  const pv = amount > 0 ? debtEntryPreview(direction, kind, amount) : null;
+  const seg = (active: boolean) => [s.seg, active && s.segActive];
+  const segText = (active: boolean) => [s.segText, active && s.segTextActive];
+  const signed = (v: number) => `${v > 0 ? '+' : ''}${formatKyat(v)}`;
+  return (<View style={{ gap: 8 }}>
+    <Text style={s.label}>အမျိုးအစား</Text>
+    {direction === 'i_owe' ? (<>
+      <View style={s.segRow}>
+        <Pressable style={seg(kind === 'loan')} onPress={() => setKind('loan')}>
+          <Text style={segText(kind === 'loan')}>ချေးငွေ ယူ</Text></Pressable>
+        <Pressable style={seg(kind !== 'loan')}
+          onPress={() => setKind(kind === 'loan' ? 'tradeInventory' : kind)}>
+          <Text style={segText(kind !== 'loan')}>ဈေး အကြွေးဝယ်</Text></Pressable>
+      </View>
+      {kind !== 'loan' && (
+        <View style={s.segRow}>
+          <Pressable style={seg(kind === 'tradeInventory')}
+            onPress={() => setKind('tradeInventory')}>
+            <Text style={segText(kind === 'tradeInventory')}>ဆိုင်ပစ္စည်း</Text></Pressable>
+          <Pressable style={seg(kind === 'tradeExpense')}
+            onPress={() => setKind('tradeExpense')}>
+            <Text style={segText(kind === 'tradeExpense')}>သုံးဖို့</Text></Pressable>
+        </View>)}
+    </>) : (
+      <View style={s.segRow}>
+        <Pressable style={seg(kind === 'lend')} onPress={() => setKind('lend')}>
+          <Text style={segText(kind === 'lend')}>ချေးငွေ ပေး</Text></Pressable>
+        <Pressable style={seg(kind === 'creditSale')} onPress={() => setKind('creditSale')}>
+          <Text style={segText(kind === 'creditSale')}>အကြွေးရောင်း</Text></Pressable>
+      </View>)}
+    {entry.needsCategory && (<>
+      <Text style={s.label}>{entry.needsCategory === 'expense'
+        ? 'ကုန်ကျစရိတ် အမျိုးအစား' : 'ဝင်ငွေ အမျိုးအစား'}</Text>
+      <View style={s.chipRow}>{realCats.map((c) => (
+        <Pressable key={c.id} style={[s.chip, catId === c.id && s.chipActive]}
+          onPress={() => setCatId(c.id)}>
+          <Text style={[s.chipText, catId === c.id && s.chipTextActive]}>{c.name}</Text>
+        </Pressable>))}</View>
+    </>)}
+    {pv && (<View style={s.miniCard}>
+      <Text style={s.dim}>ဒီလို ဖြစ်မယ် ({formatKyat(amount)} ကျပ်)</Text>
+      <Text style={s.rowText}>ငွေသား {pv.cashDelta === 0 ? 'မပြောင်း' : signed(pv.cashDelta)}
+        {' · '}{direction === 'i_owe' ? 'ပေးစရာ' : 'ရစရာ'} {signed(
+          direction === 'i_owe' ? pv.payableDelta : pv.receivableDelta)}</Text>
+      {pv.inventoryDelta > 0 && <Text style={s.rowText}>
+        ကုန်ပစ္စည်း {signed(pv.inventoryDelta)}</Text>}
+      {pv.expenseDelta > 0 && <Text style={s.rowText}>
+        ကုန်ကျစရိတ် {signed(pv.expenseDelta)}</Text>}
+      {pv.incomeDelta > 0 && <Text style={s.rowText}>
+        ဝင်ငွေ {signed(pv.incomeDelta)}</Text>}
+      <Text style={[s.rowText, { fontWeight: '700',
+        color: pv.netWorthDelta === 0 ? th.text : pv.netWorthDelta > 0 ? th.green2 : th.red }]}>
+        အသားတင် {pv.netWorthDelta === 0 ? 'မပြောင်း' : signed(pv.netWorthDelta)}</Text>
+    </View>)}
+  </View>);
+}
+
 function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
   const { th, debts, payments, txs, cats, wallets, reload } = ctx;
   const [dir, setDir] = useState<DebtDirection>('i_owe');
+  const [kind, setKind] = useState<DebtEntryKind>('loan');
+  const [catId, setCatId] = useState<number | null>(null);
   const [person, setPerson] = useState('');
   const [amountText, setAmountText] = useState('');
   const [due, setDue] = useState('');
@@ -1322,6 +1432,8 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
   const [note, setNote] = useState('');
   const [payFor, setPayFor] = useState<number | null>(null);
   const [topFor, setTopFor] = useState<number | null>(null);
+  const [topKind, setTopKind] = useState<DebtEntryKind>('loan');
+  const [topCatId, setTopCatId] = useState<number | null>(null);
   const [topText, setTopText] = useState('');
   const [topDue, setTopDue] = useState('');
   const [topNote, setTopNote] = useState('');
@@ -1331,27 +1443,41 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
   const today = todayYangon();
   const soon = new Date(Date.parse(today) + 7 * 86400000).toISOString().slice(0, 10);
   const totals = debtTotals(debts, payments, txs);
+  const inventory = inventoryTotal(txs, cats);
   const activeWallets = wallets.filter((w) => !w.archived);
+  const cashMoves = (k: DebtEntryKind) => k === 'loan' || k === 'lend';
+  async function entryTx(direction: DebtDirection, k: DebtEntryKind,
+    chosenCatId: number | null, amt: number, txUnit: Unit, who: string,
+    txNote: string): Promise<boolean> {
+    const entry = debtEntryTx(direction, k);
+    let useCatId = chosenCatId;
+    if (entry.categoryName && entry.flag)
+      useCatId = await ensureFlagCategory(cats, entry.categoryName, entry.type, entry.flag);
+    if (!useCatId) { setMsg('အမျိုးအစား ရွေးပါ'); return false; }
+    await addTransaction({ ownerId: DEFAULT_OWNER_ID, type: entry.type, amount: amt,
+      walletId: walletId ?? activeWallets[0]?.id ?? 0, toWalletId: null,
+      categoryId: useCatId, fee: 0, unit: txUnit, date: today,
+      note: txNote, payee: who, photo: null, source: 'debt', sourceRef: null,
+      nonCash: entry.nonCash });
+    return true;
+  }
   async function add() {
     const amt = parseAmount(amountText);
     if (!person.trim() || amt === null || amt <= 0) { setMsg('နာမည်နဲ့ ပမာဏ စစ်ပါ'); return; }
     const dueNorm = due.trim() ? normalizeDateInput(due) : null;
     if (due.trim() && !dueNorm) { setMsg('ရက်စွဲ 2027-04-22 သို့မဟုတ် 2027/04/22 ပုံစံ ရိုက်ပါ'); return; }
+    if (debtEntryTx(dir, kind).needsCategory && !catId) { setMsg('အမျိုးအစား ရွေးပါ'); return; }
     const existing = findExistingDebt(debts, person, dir, unit);
     if (existing) {
       setMsg(`${existing.person} စာရင်း ရှိပြီးသား — အပေါ်က ကတ်မှာ "ထည့်မည်" နှိပ်ပါနော်`);
-      setTopFor(existing.id); setTopText(amountText); return;
+      setTopFor(existing.id); setTopText(amountText);
+      setTopKind(kind); setTopCatId(catId); return;
     }
     await addDebt({ ownerId: DEFAULT_OWNER_ID, person: person.trim(), direction: dir,
       principal: amt, interestRateBp: 0, openedDate: today, dueDate: dueNorm,
-      unit, note: note || null, archived: false });
-    const cash = debtCashTx(dir, 'open');
-    const catId = await ensureFlagCategory(cats, cash.categoryName, cash.type, cash.flag);
-    await addTransaction({ ownerId: DEFAULT_OWNER_ID, type: cash.type, amount: amt,
-      walletId: walletId ?? activeWallets[0]?.id ?? 0, toWalletId: null,
-      categoryId: catId, fee: 0, unit, date: today,
-      note: `${person.trim()} အကြွေး`, payee: person.trim(), photo: null,
-      source: 'debt', sourceRef: null });
+      unit, note: note || null, archived: false, kind });
+    await entryTx(dir, kind, catId, amt, unit, person.trim(),
+      `${person.trim()} ${DEBT_KIND_LABEL[kind as DebtKind]}`);
     setPerson(''); setAmountText(''); setDue(''); setNote(''); setMsg('အကြွေး ထည့်ပြီး');
     await reload();
   }
@@ -1361,15 +1487,13 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
     if (typeof plan === 'string') { setMsg('ထပ်ထည့်မည့် ပမာဏ စစ်ပါ'); return; }
     const dueNorm = topDue.trim() ? normalizeDateInput(topDue) : null;
     if (topDue.trim() && !dueNorm) { setMsg('ရက်စွဲ 2027-04-22 သို့မဟုတ် 2027/04/22 ပုံစံ ရိုက်ပါ'); return; }
-    const changed = await topUpDebt(plan.debtId, plan.amount, plan.note, dueNorm);
+    if (debtEntryTx(d.direction, topKind).needsCategory && !topCatId) {
+      setMsg('အမျိုးအစား ရွေးပါ'); return; }
+    const changed = await topUpDebt(plan.debtId, plan.amount, plan.note, dueNorm,
+      nextDebtKind(d.kind, topKind));
     if (changed !== 1) { setMsg('ထပ်ထည့်လို့ မရပါ — စာရင်း ပြန်စစ်ပါ'); return; }
-    const cash = debtCashTx(d.direction, 'open');
-    const catId = await ensureFlagCategory(cats, cash.categoryName, cash.type, cash.flag);
-    await addTransaction({ ownerId: DEFAULT_OWNER_ID, type: cash.type, amount: plan.amount,
-      walletId: walletId ?? activeWallets[0]?.id ?? 0, toWalletId: null,
-      categoryId: catId, fee: 0, unit: d.unit, date: today,
-      note: `${d.person} အကြွေး ထပ်`, payee: d.person, photo: null,
-      source: 'debt', sourceRef: null });
+    await entryTx(d.direction, topKind, topCatId, plan.amount, d.unit, d.person,
+      `${d.person} ${DEBT_KIND_LABEL[topKind as DebtKind]} ထပ်`);
     setTopFor(null); setTopText(''); setTopDue(''); setTopNote('');
     setMsg(`${d.person} အကြွေး ထပ်ထည့်ပြီး — ကျန် ${formatKyat(plan.newRemaining)}`);
     await reload();
@@ -1379,19 +1503,27 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
     const amt = full ? rem : parseAmount(payText);
     if (amt === null || amt <= 0 || amt > rem) { setMsg('ဆပ်ပမာဏ စစ်ပါ (ကျန်ငွေထက် မကျော်ရ)'); return; }
     const cash = debtCashTx(d.direction, 'pay');
-    const catId = await ensureFlagCategory(cats, cash.categoryName, cash.type, cash.flag);
+    const payCatId = await ensureFlagCategory(cats, cash.categoryName, cash.type, cash.flag);
     const txId = await addTransaction({ ownerId: DEFAULT_OWNER_ID,
       type: d.direction === 'i_owe' ? 'expense' : 'income', amount: amt,
       walletId: walletId ?? activeWallets[0]?.id ?? 0, toWalletId: null,
-      categoryId: catId, fee: 0, unit: d.unit, date: today,
+      categoryId: payCatId, fee: 0, unit: d.unit, date: today,
       note: `${d.person} အကြွေး`, payee: d.person, photo: null,
-      source: 'debt', sourceRef: null });
+      source: 'debt', sourceRef: null, nonCash: false });
     await addDebtPayment({ ownerId: DEFAULT_OWNER_ID, debtId: d.id,
       transactionId: txId, amount: amt, date: today });
     setPayFor(null); setPayText(''); setMsg('ဆပ်ပြီး စာရင်း ထည့်ပြီး');
     await checkBudgetAlerts();
     await reload();
   }
+  const walletChips = (label: string) => (<>
+    <Text style={s.label}>{label}</Text>
+    <View style={s.chipRow}>{activeWallets.map((w) => {
+      const active = (walletId ?? activeWallets[0]?.id) === w.id;
+      return (<Pressable key={w.id} style={[s.chip, active && s.chipActive]}
+        onPress={() => setWalletId(w.id)}>
+        <Text style={[s.chipText, active && s.chipTextActive]}>{w.name}</Text></Pressable>); })}
+    </View></>);
   const list = debts.filter((d) => !d.archived && d.direction === dir);
   return (<ScrollView contentContainerStyle={s.pad}>
     <ScreenHead ctx={ctx} s={s} title="အကြွေး" />
@@ -1401,9 +1533,13 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
       <View style={[s.miniCard, { flex: 1 }]}><Text style={s.dim}>ပေးစရာ စုစုပေါင်း</Text>
         <Text style={[s.miniNum, { color: th.red }]}>{formatKyat(totals.payable)}</Text></View>
     </View>
+    {inventory !== 0 && <Text style={s.dim}>
+      ကုန်ပစ္စည်း ပိုင်ဆိုင်မှု {formatKyat(inventory)} ကျပ် — ပစ္စည်း လျော့ရင်
+      ဆက်တင် → ကုန်ပစ္စည်း ညှိရန် မှာ အမှန်အတိုင်း ညှိပါ</Text>}
     <View style={s.segRow}>
       {([['i_owe', 'ပေးစရာ'], ['owe_me', 'ရစရာ']] as [DebtDirection, string][]).map(([d, label]) => (
-        <Pressable key={d} style={[s.seg, dir === d && s.segActive]} onPress={() => setDir(d)}>
+        <Pressable key={d} style={[s.seg, dir === d && s.segActive]}
+          onPress={() => { setDir(d); setKind(d === 'i_owe' ? 'loan' : 'lend'); setCatId(null); }}>
           <Text style={[s.segText, dir === d && s.segTextActive]}>{label}</Text></Pressable>))}
     </View>
     {list.length === 0 && <Text style={s.dim}>မရှိသေးပါ</Text>}
@@ -1415,7 +1551,7 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
           <View style={[s.dot, { backgroundColor: rem > 0 ? (d.direction === 'i_owe' ? th.red : th.green) : th.muted }]} />
           <View style={{ flex: 1 }}>
             <Text style={s.rowText}>{d.person} · {UNIT_LABEL[d.unit]}</Text>
-            <Text style={s.dim}>စုစုပေါင်း {formatKyat(d.principal)}
+            <Text style={s.dim}>{DEBT_KIND_LABEL[d.kind ?? 'legacy']} · စုစုပေါင်း {formatKyat(d.principal)}
               {d.dueDate ? ` · ဆပ်ရမည့်ရက် ${d.dueDate}` : ''}{d.note ? ` · ${d.note}` : ''}</Text>
           </View>
           <Text style={[s.rowText, { fontWeight: '700',
@@ -1430,18 +1566,17 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
               <Pressable style={s.debtBtn} onPress={() => { setPayFor(d.id); setPayText(''); }}>
                 <Text style={s.debtBtnText}>{d.direction === 'i_owe' ? 'ဆပ်မည်' : 'ရပြီ'}</Text></Pressable>)}
             <Pressable style={s.debtBtnAlt}
-              onPress={() => { setTopFor(d.id); setTopText(''); setTopDue(''); setTopNote(''); }}>
+              onPress={() => { setTopFor(d.id); setTopText(''); setTopDue(''); setTopNote('');
+                setTopKind(d.direction === 'i_owe' ? 'loan' : 'lend'); setTopCatId(null); }}>
               <Text style={s.debtBtnAltText}>ထည့်မည်</Text></Pressable>
           </View>)}
         {topFor === d.id && (<View style={{ gap: 8 }}>
           <Text style={s.label}>{d.person} ကို အကြွေး ထပ်ထည့်ရန် (လက်ရှိ ကျန် {formatKyat(rem)})</Text>
-          <Text style={s.label}>အိတ် ({d.direction === 'i_owe' ? 'ငွေ ဝင်မည့်အိတ်' : 'ငွေ ထွက်မည့်အိတ်'})</Text>
-          <View style={s.chipRow}>{activeWallets.map((w) => {
-            const active = (walletId ?? activeWallets[0]?.id) === w.id;
-            return (<Pressable key={w.id} style={[s.chip, active && s.chipActive]}
-              onPress={() => setWalletId(w.id)}>
-              <Text style={[s.chipText, active && s.chipTextActive]}>{w.name}</Text></Pressable>); })}
-          </View>
+          <DebtKindPicker ctx={ctx} s={s} direction={d.direction} kind={topKind}
+            setKind={setTopKind} catId={topCatId} setCatId={setTopCatId}
+            amount={parseAmount(topText) ?? 0} />
+          {cashMoves(topKind) && walletChips(
+            `အိတ် (${d.direction === 'i_owe' ? 'ငွေ ဝင်မည့်အိတ်' : 'ငွေ ထွက်မည့်အိတ်'})`)}
           <TextInput style={s.input} value={topText} onChangeText={setTopText}
             keyboardType="numeric" placeholder="ထပ်ထည့်မည့် ပမာဏ"
             placeholderTextColor={th.muted} />
@@ -1457,16 +1592,9 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
             <Pressable style={[s.btn, { flex: 1 }]} onPress={() => setTopFor(null)}>
               <Text style={s.btnText}>မလုပ်တော့ပါ</Text></Pressable>
           </View>
-          <Text style={s.dim}>{d.direction === 'i_owe' ? 'ရွေးထားတဲ့အိတ်ထဲ ငွေ တိုးမယ်၊ ပေးစရာလည်း တိုးမယ် — အသားတင် မပြောင်းပါ။' : 'ရွေးထားတဲ့အိတ်က ငွေ လျော့မယ်၊ ရစရာလည်း တိုးမယ် — အသားတင် မပြောင်းပါ။'}</Text>
         </View>)}
         {rem > 0 && payFor === d.id && (<View style={{ gap: 8 }}>
-          <Text style={s.label}>အိတ်</Text>
-          <View style={s.chipRow}>{activeWallets.map((w) => {
-            const active = (walletId ?? activeWallets[0]?.id) === w.id;
-            return (<Pressable key={w.id} style={[s.chip, active && s.chipActive]}
-              onPress={() => setWalletId(w.id)}>
-              <Text style={[s.chipText, active && s.chipTextActive]}>{w.name}</Text></Pressable>); })}
-          </View>
+          {walletChips('အိတ်')}
           <TextInput style={s.input} value={payText} onChangeText={setPayText}
             keyboardType="numeric" placeholder="တစ်စိတ်တစ်ပိုင်း ပမာဏ"
             placeholderTextColor={th.muted} />
@@ -1488,15 +1616,15 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
       placeholder="လူနာမည်" placeholderTextColor={th.muted} />
     <TextInput style={s.input} value={amountText} onChangeText={setAmountText}
       keyboardType="numeric" placeholder="ပမာဏ" placeholderTextColor={th.muted} />
+    <DebtKindPicker ctx={ctx} s={s} direction={dir} kind={kind}
+      setKind={(k) => { setKind(k); setCatId(null);
+        if (k === 'tradeInventory' || k === 'creditSale') setUnit('shop'); }}
+      catId={catId} setCatId={setCatId} amount={parseAmount(amountText) ?? 0} />
     <TextInput style={s.input} value={due} onChangeText={setDue}
       placeholder="ဆပ်ရမည့်ရက် YYYY-MM-DD (မရှိရင် ဗလာ)" placeholderTextColor={th.muted} />
-    <Text style={s.label}>အိတ် ({dir === 'i_owe' ? 'ငွေ ဝင်မည့်အိတ်' : 'ငွေ ထွက်မည့်အိတ်'})</Text>
-    <View style={s.chipRow}>{activeWallets.map((w) => {
-      const active = (walletId ?? activeWallets[0]?.id) === w.id;
-      return (<Pressable key={w.id} style={[s.chip, active && s.chipActive]}
-        onPress={() => setWalletId(w.id)}>
-        <Text style={[s.chipText, active && s.chipTextActive]}>{w.name}</Text></Pressable>); })}
-    </View>
+    {cashMoves(kind) && walletChips(
+      `အိတ် (${dir === 'i_owe' ? 'ငွေ ဝင်မည့်အိတ်' : 'ငွေ ထွက်မည့်အိတ်'})`)}
+    <Text style={s.label}>လုပ်ငန်း</Text>
     <View style={s.chipRow}>
       {(['shop', 'car', 'personal'] as Unit[]).map((u) => (
         <Pressable key={u} style={[s.chip, unit === u && s.chipActive]} onPress={() => setUnit(u)}>
@@ -1506,7 +1634,7 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
       placeholder="မှတ်ချက်" placeholderTextColor={th.muted} />
     {!!msg && <Text style={s.rowText}>{msg}</Text>}
     <Pressable style={s.btn} onPress={add}><Text style={s.btnText}>ထည့်မည်</Text></Pressable>
-    <Text style={s.dim}>မှတ်ချက်: အကြွေး ယူရင် ရွေးထားတဲ့အိတ်ထဲ ငွေ တိုးမယ်။ သူများကို ချေးရင် အိတ်က ငွေ လျော့မယ်။ ဝင်ငွေ/ကုန်ကျစရိတ် မဟုတ်ပါ — အသားတင် မပြောင်းပါ။</Text>
+    <Text style={s.dim}>မှတ်ချက်: ချေးငွေ ယူရင် အိတ်ထဲ ငွေ တိုးမယ်။ ဈေး အကြွေးဝယ်ရင် ငွေသား မပြောင်းပါ — ဆိုင်ပစ္စည်းဆိုရင် ကုန်ပစ္စည်း တိုးပြီး အသားတင် မပြောင်း၊ သုံးဖို့ဆိုရင် ကုန်ကျစရိတ် ဖြစ်ပြီး အသားတင် လျော့မယ်။ ဆပ်ရင် နှစ်မျိုးလုံး အိတ်က ငွေ လျော့မယ်။</Text>
   </ScrollView>);
 }
 
@@ -1562,7 +1690,8 @@ function RecurringScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
   const [msg, setMsg] = useState('');
   const activeWallets = wallets.filter((w) => !w.archived);
   const activeCats = cats.filter((c) => !c.archived && c.kind === type &&
-    c.nonExpense !== 'debtBorrow' && c.nonExpense !== 'debtLend' && c.nonExpense !== 'adjust');
+    c.nonExpense !== 'debtBorrow' && c.nonExpense !== 'debtLend' && c.nonExpense !== 'adjust'
+    && c.nonExpense !== 'inventory' && c.nonExpense !== 'inventoryAdjust');
   const catName = (id: number) => cats.find((c) => c.id === id)?.name ?? '—';
   const walletName = (id: number) => wallets.find((w) => w.id === id)?.name ?? '';
   async function add() {
@@ -1638,9 +1767,9 @@ function RecurringScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
 
 
 function NetWorthScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
-  const { th, wallets, debts, payments, txs, month } = ctx;
-  const nw = netWorth(wallets, debts, payments, txs);
-  const series = netWorthSeries(wallets, debts, payments, txs, month, 6);
+  const { th, wallets, debts, payments, txs, month, cats } = ctx;
+  const nw = netWorth(wallets, debts, payments, txs, cats);
+  const series = netWorthSeries(wallets, debts, payments, txs, month, 6, cats);
   const vals = series.map((x) => x.total);
   const min = Math.min(...vals); const max = Math.max(...vals);
   const W = 320; const H = 140; const pad = 14;
@@ -1677,6 +1806,7 @@ function NetWorthScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
     <View style={s.card}>
       <Text style={s.h2}>အသေးစိတ်</Text>
       <Text style={s.rowText}>အိတ် စုစုပေါင်း: {formatKyat(nw.walletsTotal)}</Text>
+      <Text style={s.rowText}>ကုန်ပစ္စည်း: +{formatKyat(nw.inventory)}</Text>
       <Text style={s.rowText}>ရစရာ: +{formatKyat(nw.receivable)}</Text>
       <Text style={s.rowText}>ပေးစရာ: −{formatKyat(nw.payable)}</Text>
     </View>

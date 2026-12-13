@@ -1,4 +1,4 @@
-import type { Category, Debt, DebtDirection, DebtPayment, Goal, GoalContribution, NonExpenseKind, Recurring, Transaction, TxType, Unit, UnitFilter, Wallet } from './types';
+import type { Category, Debt, DebtDirection, DebtKind, DebtPayment, Goal, GoalContribution, NonExpenseKind, Recurring, Transaction, TxType, Unit, UnitFilter, Wallet } from './types';
 
 const live = (t: Transaction) => t.deletedAt === null;
 
@@ -6,7 +6,7 @@ const live = (t: Transaction) => t.deletedAt === null;
 export function walletBalance(wallet: Wallet, txs: Transaction[]): number {
   let bal = wallet.openingBalance;
   for (const t of txs) {
-    if (!live(t)) continue;
+    if (!live(t) || t.nonCash) continue;
     if (t.type === 'income' && t.walletId === wallet.id) bal += t.amount;
     else if (t.type === 'expense' && t.walletId === wallet.id) bal -= t.amount;
     else if (t.type === 'transfer') {
@@ -31,12 +31,23 @@ export interface MonthSummary {
   debtCollect: number;
   /** Signed opening-balance adjustment (actual counted cash minus book). */
   adjustNet: number;
+  /** Shop goods bought on credit — inventory asset up, not expense (v0.5.5). */
+  inventoryBuy: number;
+  /** Signed inventory count adjustment (actual minus book). */
+  inventoryAdjustNet: number;
+  /** Real income booked on credit (credit sale) — cash has not arrived. */
+  nonCashIncome: number;
+  /** Real expense booked on credit (trade buy for use) — cash not paid yet. */
+  nonCashExpense: number;
   /** Expense-kind rows in transfer categories — not spending. */
   transfer: number;
   fees: number;
   /** Old (pre-v0.5.0) expense = expense + debtRepay + transfer. */
   totalOut: number;
+  /** Cash change this month (wallets). Credit income/expense excluded. */
   net: number;
+  /** Real profit: income - real expense (credit rows included). */
+  profitNet: number;
   byCategory: { categoryId: number | null; kind: 'income' | 'expense'; total: number }[];
 }
 /**
@@ -49,6 +60,7 @@ export function monthSummary(txs: Transaction[], month: string, unit: UnitFilter
   cats: Category[] = []): MonthSummary {
   let income = 0, expense = 0, debtRepay = 0, transfer = 0, fees = 0;
   let debtBorrow = 0, debtLend = 0, debtCollect = 0, adjustNet = 0;
+  let inventoryBuy = 0, inventoryAdjustNet = 0, nonCashIncome = 0, nonCashExpense = 0;
   const flag = new Map(cats.map((c) => [c.id, c.nonExpense ?? null]));
   const map = new Map<string, { categoryId: number | null; kind: 'income' | 'expense'; total: number }>();
   for (const t of txs) {
@@ -60,10 +72,13 @@ export function monthSummary(txs: Transaction[], month: string, unit: UnitFilter
     else if (f === 'debtCollect') debtCollect += t.amount;
     else if (f === 'debtLend') debtLend += t.amount;
     else if (f === 'adjust') adjustNet += t.type === 'income' ? t.amount : -t.amount;
-    else if (t.type === 'income') income += t.amount;
+    else if (f === 'inventory') inventoryBuy += t.amount;
+    else if (f === 'inventoryAdjust')
+      inventoryAdjustNet += t.type === 'income' ? t.amount : -t.amount;
+    else if (t.type === 'income') { income += t.amount; if (t.nonCash) nonCashIncome += t.amount; }
     else if (f === 'debtRepay') debtRepay += t.amount;
     else if (f === 'transfer') transfer += t.amount;
-    else expense += t.amount;
+    else { expense += t.amount; if (t.nonCash) nonCashExpense += t.amount; }
     const key = `${t.type}:${t.categoryId ?? 'none'}`;
     const row = map.get(key) ?? { categoryId: t.categoryId, kind: t.type, total: 0 };
     row.total += t.amount; map.set(key, row);
@@ -71,8 +86,11 @@ export function monthSummary(txs: Transaction[], month: string, unit: UnitFilter
   const realExpense = expense + fees;
   const totalOut = realExpense + debtRepay + transfer;
   return { month, income, expense: realExpense, debtRepay, debtBorrow, debtLend,
-    debtCollect, adjustNet, transfer, fees, totalOut,
-    net: income - totalOut + debtBorrow + debtCollect - debtLend + adjustNet,
+    debtCollect, adjustNet, inventoryBuy, inventoryAdjustNet,
+    nonCashIncome, nonCashExpense, transfer, fees, totalOut,
+    net: income - totalOut + debtBorrow + debtCollect - debtLend + adjustNet
+      - nonCashIncome + nonCashExpense,
+    profitNet: income - realExpense,
     byCategory: [...map.values()].sort((a, b) => b.total - a.total) };
 }
 
@@ -117,14 +135,18 @@ export function shiftMonth(month: string, delta: number): string {
 }
 export interface UnitProfit { unit: Unit; income: number; expense: number;
   debtRepay: number; debtBorrow: number; debtLend: number; debtCollect: number;
-  adjustNet: number; transfer: number; totalOut: number; net: number }
+  adjustNet: number; inventoryBuy: number; nonCashIncome: number;
+  nonCashExpense: number; transfer: number; totalOut: number; net: number;
+  profitNet: number }
 export function unitProfits(txs: Transaction[], month: string,
   cats: Category[] = []): UnitProfit[] {
   return (['shop', 'car', 'personal'] as Unit[]).map((unit) => {
     const s = monthSummary(txs, month, unit, cats);
     return { unit, income: s.income, expense: s.expense, debtRepay: s.debtRepay,
       debtBorrow: s.debtBorrow, debtLend: s.debtLend, debtCollect: s.debtCollect,
-      adjustNet: s.adjustNet, transfer: s.transfer, totalOut: s.totalOut, net: s.net };
+      adjustNet: s.adjustNet, inventoryBuy: s.inventoryBuy,
+      nonCashIncome: s.nonCashIncome, nonCashExpense: s.nonCashExpense,
+      transfer: s.transfer, totalOut: s.totalOut, net: s.net, profitNet: s.profitNet };
   });
 }
 export interface CategoryCompare {
@@ -174,10 +196,11 @@ export function dailyTotals(txs: Transaction[], month: string, unit: UnitFilter 
     else if (f === 'debtBorrow' || f === 'debtCollect') row.net += t.amount;
     else if (f === 'debtLend') row.net -= t.amount;
     else if (f === 'adjust') row.net += t.type === 'income' ? t.amount : -t.amount;
-    else if (t.type === 'income') { row.income += t.amount; row.net += t.amount; }
+    else if (f === 'inventory' || f === 'inventoryAdjust') { /* asset only */ }
+    else if (t.type === 'income') { row.income += t.amount; if (!t.nonCash) row.net += t.amount; }
     else if (f === 'debtRepay') { row.debtRepay += t.amount; row.net -= t.amount; }
     else if (f === 'transfer') { row.transfer += t.amount; row.net -= t.amount; }
-    else { row.expense += t.amount; row.net -= t.amount; }
+    else { row.expense += t.amount; if (!t.nonCash) row.net -= t.amount; }
     map.set(t.date, row);
   }
   return map;
@@ -304,13 +327,31 @@ export function planDebtTopUp(debt: Debt | null, amount: number,
     newRemaining: debtRemaining(debt, payments, txs) + amount, note };
 }
 
-/** Net worth = all non-archived wallet balances + receivable - payable. */
+/** Inventory asset value: credit/cash stock buys (flagged ကုန်ပစ္စည်း)
+ *  plus signed count adjustments. Derived, never stored. Goods leaving
+ *  (sold/used) are booked via the Settings inventory adjustment. */
+export function inventoryTotal(txs: Transaction[], cats: Category[] = [],
+  upToDate?: string): number {
+  const flag = new Map(cats.map((c) => [c.id, c.nonExpense ?? null]));
+  let total = 0;
+  for (const t of txs) {
+    if (!live(t) || (upToDate && t.date > upToDate)) continue;
+    const f = t.categoryId !== null ? flag.get(t.categoryId) : null;
+    if (f === 'inventory') total += t.amount;
+    else if (f === 'inventoryAdjust') total += t.type === 'income' ? t.amount : -t.amount;
+  }
+  return total;
+}
+/** Net worth = wallets + inventory + receivable - payable. */
 export function netWorth(wallets: Wallet[], debts: Debt[], payments: DebtPayment[],
-  txs: Transaction[]): { walletsTotal: number; receivable: number; payable: number; total: number } {
+  txs: Transaction[], cats: Category[] = []):
+  { walletsTotal: number; inventory: number; receivable: number; payable: number; total: number } {
   const walletsTotal = wallets.filter((w) => !w.archived)
     .reduce((s, w) => s + walletBalance(w, txs), 0);
+  const inventory = inventoryTotal(txs, cats);
   const { receivable, payable } = debtTotals(debts, payments, txs);
-  return { walletsTotal, receivable, payable, total: walletsTotal + receivable - payable };
+  return { walletsTotal, inventory, receivable, payable,
+    total: walletsTotal + inventory + receivable - payable };
 }
 function monthEnd(month: string): string {
   const [y, m] = month.split('-').map(Number);
@@ -318,7 +359,8 @@ function monthEnd(month: string): string {
 }
 /** Net worth as of each month-end (tx/debt/payment business dates). */
 export function netWorthSeries(wallets: Wallet[], debts: Debt[], payments: DebtPayment[],
-  txs: Transaction[], endMonth: string, count = 6): { month: string; total: number }[] {
+  txs: Transaction[], endMonth: string, count = 6,
+  cats: Category[] = []): { month: string; total: number }[] {
   const deleted = new Set(txs.filter((t) => t.deletedAt !== null).map((t) => t.id));
   return Array.from({ length: count }, (_, i) => {
     const month = shiftMonth(endMonth, i - count + 1);
@@ -335,7 +377,7 @@ export function netWorthSeries(wallets: Wallet[], debts: Debt[], payments: DebtP
       const rem = Math.max(0, d.principal - paid);
       if (d.direction === 'owe_me') receivable += rem; else payable += rem;
     }
-    return { month, total: walletsTotal + receivable - payable };
+    return { month, total: walletsTotal + inventoryTotal(txs, cats, end) + receivable - payable };
   });
 }
 export function goalProgress(goal: Goal, contributions: GoalContribution[]):
@@ -363,7 +405,8 @@ export function monthInsight(txs: Transaction[], month: string, today: string,
   return { net: s.net, income: s.income, expense: s.expense,
     topExpenseCategoryId: top?.categoryId ?? null, topExpenseTotal: top?.total ?? 0,
     dailyAvgExpense, projectedExpense,
-    projectedNet: s.income - projectedExpense - s.debtRepay - s.transfer };
+    projectedNet: s.income - projectedExpense - s.debtRepay - s.transfer
+      - s.nonCashIncome + s.nonCashExpense };
 }
 /** v0.5.4 debt cash movement: which wallet tx a debt action creates.
  * Borrow/top-up (i_owe): income-kind အကြွေးယူ (wallet +, payable +, net worth same).
@@ -378,6 +421,69 @@ export function debtCashTx(direction: DebtDirection, action: 'open' | 'pay'):
   return direction === 'i_owe'
     ? { type: 'expense', categoryName: 'အကြွေးဆပ်', flag: 'debtRepay' }
     : { type: 'income', categoryName: 'အကြွေးရ', flag: 'debtCollect' };
+}
+
+/** v0.5.5 debt origin split (owner-approved sample).
+ * Payable: loan (cash in) vs trade buy — shop goods (inventory asset)
+ * vs for-use (real expense). Receivable mirror: cash lend vs credit
+ * sale (real income, cash later). Repay/collect always move cash. */
+export type PayableKind = 'loan' | 'tradeInventory' | 'tradeExpense';
+export type ReceivableKind = 'lend' | 'creditSale';
+export type DebtEntryKind = PayableKind | ReceivableKind;
+export const DEBT_KIND_LABEL: Record<DebtKind, string> = {
+  loan: 'ချေးငွေ', tradeInventory: 'ဈေး အကြွေးဝယ် · ဆိုင်ပစ္စည်း',
+  tradeExpense: 'ဈေး အကြွေးဝယ် · သုံးဖို့', lend: 'ချေးငွေ ပေး',
+  creditSale: 'အကြွေးရောင်း', mixed: 'အမျိုးအစား ရော',
+  legacy: 'အရင် စာရင်း',
+};
+/** Card kind after a top-up: same stays, anything else (incl. legacy
+ *  origin unknown) becomes mixed — never guessed backwards. */
+export function nextDebtKind(existing: DebtKind | undefined,
+  added: DebtEntryKind): DebtKind {
+  const cur = existing ?? 'legacy';
+  return cur === added ? cur : 'mixed';
+}
+export interface DebtEntryTx {
+  type: 'income' | 'expense';
+  /** Flagged system category, or null when owner picks a real category. */
+  categoryName: string | null; flag: NonExpenseKind | null;
+  nonCash: boolean; needsCategory: 'income' | 'expense' | null;
+}
+export function debtEntryTx(direction: DebtDirection, kind: DebtEntryKind): DebtEntryTx {
+  if (direction === 'i_owe') {
+    if (kind === 'loan') return { type: 'income', categoryName: 'အကြွေးယူ',
+      flag: 'debtBorrow', nonCash: false, needsCategory: null };
+    if (kind === 'tradeInventory') return { type: 'expense', categoryName: 'ကုန်ပစ္စည်း',
+      flag: 'inventory', nonCash: true, needsCategory: null };
+    return { type: 'expense', categoryName: null, flag: null,
+      nonCash: true, needsCategory: 'expense' };
+  }
+  if (kind === 'creditSale') return { type: 'income', categoryName: null,
+    flag: null, nonCash: true, needsCategory: 'income' };
+  return { type: 'expense', categoryName: 'အကြွေးပေး', flag: 'debtLend',
+    nonCash: false, needsCategory: null };
+}
+export interface DebtEntryPreview {
+  cashDelta: number; payableDelta: number; receivableDelta: number;
+  inventoryDelta: number; incomeDelta: number; expenseDelta: number;
+  netWorthDelta: number;
+}
+/** What one debt entry does to every bucket — shown before saving. */
+export function debtEntryPreview(direction: DebtDirection, kind: DebtEntryKind,
+  amount: number): DebtEntryPreview {
+  const z = { cashDelta: 0, payableDelta: 0, receivableDelta: 0,
+    inventoryDelta: 0, incomeDelta: 0, expenseDelta: 0, netWorthDelta: 0 };
+  if (direction === 'i_owe') {
+    z.payableDelta = amount;
+    if (kind === 'loan') z.cashDelta = amount;
+    else if (kind === 'tradeInventory') z.inventoryDelta = amount;
+    else { z.expenseDelta = amount; z.netWorthDelta = -amount; }
+  } else {
+    z.receivableDelta = amount;
+    if (kind === 'creditSale') { z.incomeDelta = amount; z.netWorthDelta = amount; }
+    else z.cashDelta = -amount;
+  }
+  return z;
 }
 /** Opening adjustment: owner counts actual cash; diff booked as လက်ကျန် ညှိ
  * (excluded from income/expense). Null when already correct. Never guessed. */
@@ -394,22 +500,25 @@ const csvCell = (v: string | number | null | undefined) =>
 export function buildCsv(txs: Transaction[], wallets: Wallet[], cats: Category[]): string {
   const wName = (id: number | null) => wallets.find((w) => w.id === id)?.name ?? '';
   const cName = (id: number | null) => cats.find((c) => c.id === id)?.name ?? '';
-  const head = ['date', 'type', 'unit', 'wallet', 'to_wallet', 'category', 'amount', 'fee', 'payee', 'note'];
+  const head = ['date', 'type', 'unit', 'wallet', 'to_wallet', 'category', 'amount', 'fee', 'payee', 'note', 'non_cash'];
   const rows = txs.filter(live).slice()
     .sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id)
     .map((t) => [t.date, t.type, t.unit, wName(t.walletId), wName(t.toWalletId),
-      cName(t.categoryId), t.amount, t.fee, t.payee, t.note].map(csvCell).join(','));
+      cName(t.categoryId), t.amount, t.fee, t.payee, t.note,
+      t.nonCash ? 1 : 0].map(csvCell).join(','));
   return '\ufeff' + [head.map(csvCell).join(','), ...rows].join('\r\n') + '\r\n';
 }
 
 export interface DaySummary { date: string; income: number; expense: number;
   debtRepay: number; debtBorrow: number; debtLend: number; debtCollect: number;
-  adjustNet: number; transfer: number; totalOut: number; net: number; count: number }
+  adjustNet: number; inventoryBuy: number; nonCashIncome: number;
+  nonCashExpense: number; transfer: number; totalOut: number; net: number; count: number }
 /** One day's totals, v0.5.0 split (expense = real + transfer fees). */
 export function daySummary(txs: Transaction[], date: string, cats: Category[] = []): DaySummary {
   const flag = new Map(cats.map((c) => [c.id, c.nonExpense ?? null]));
   let income = 0, expense = 0, debtRepay = 0, transfer = 0, count = 0;
   let debtBorrow = 0, debtLend = 0, debtCollect = 0, adjustNet = 0;
+  let inventoryBuy = 0, nonCashIncome = 0, nonCashExpense = 0;
   for (const t of txs) {
     if (!live(t) || t.date !== date) continue;
     count++;
@@ -419,15 +528,18 @@ export function daySummary(txs: Transaction[], date: string, cats: Category[] = 
     else if (f === 'debtCollect') debtCollect += t.amount;
     else if (f === 'debtLend') debtLend += t.amount;
     else if (f === 'adjust') adjustNet += t.type === 'income' ? t.amount : -t.amount;
-    else if (t.type === 'income') income += t.amount;
+    else if (f === 'inventory') inventoryBuy += t.amount;
+    else if (f === 'inventoryAdjust') { /* asset only */ }
+    else if (t.type === 'income') { income += t.amount; if (t.nonCash) nonCashIncome += t.amount; }
     else if (f === 'debtRepay') debtRepay += t.amount;
     else if (f === 'transfer') transfer += t.amount;
-    else expense += t.amount;
+    else { expense += t.amount; if (t.nonCash) nonCashExpense += t.amount; }
   }
   const totalOut = expense + debtRepay + transfer;
   return { date, income, expense, debtRepay, debtBorrow, debtLend, debtCollect,
-    adjustNet, transfer, totalOut,
-    net: income - totalOut + debtBorrow + debtCollect - debtLend + adjustNet, count };
+    adjustNet, inventoryBuy, nonCashIncome, nonCashExpense, transfer, totalOut,
+    net: income - totalOut + debtBorrow + debtCollect - debtLend + adjustNet
+      - nonCashIncome + nonCashExpense, count };
 }
 
 /** Accept YYYY-MM-DD or YYYY/MM/DD (owner typed 2027/04/22); null if not a real date. */

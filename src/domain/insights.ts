@@ -40,10 +40,11 @@ export function noteGroups(txs: Transaction[], month: string,
     else if (fl === 'debtBorrow' || fl === 'debtCollect') g.net += t.amount;
     else if (fl === 'debtLend') g.net -= t.amount;
     else if (fl === 'adjust') g.net += t.type === 'income' ? t.amount : -t.amount;
-    else if (t.type === 'income') { g.income += t.amount; g.net += t.amount; }
+    else if (fl === 'inventory' || fl === 'inventoryAdjust') { /* asset only */ }
+    else if (t.type === 'income') { g.income += t.amount; if (!t.nonCash) g.net += t.amount; }
     else if (fl === 'debtRepay') { g.debtRepay += t.amount; g.net -= t.amount; }
     else if (fl === 'transfer') { g.transfer += t.amount; g.net -= t.amount; }
-    else { g.expense += t.amount; g.net -= t.amount; }
+    else { g.expense += t.amount; if (!t.nonCash) g.net -= t.amount; }
     map.set(label, g);
   }
   return [...map.values()].sort((a, b) =>
@@ -142,10 +143,11 @@ export function weekTotals(txs: Transaction[], slotDate: string,
     else if (fl === 'debtBorrow' || fl === 'debtCollect') cashIn += t.amount;
     else if (fl === 'debtLend') cashIn -= t.amount;
     else if (fl === 'adjust') cashIn += t.type === 'income' ? t.amount : -t.amount;
-    else if (t.type === 'income') income += t.amount;
+    else if (fl === 'inventory' || fl === 'inventoryAdjust') { /* asset only */ }
+    else if (t.type === 'income') { income += t.amount; if (t.nonCash) cashIn -= t.amount; }
     else if (fl === 'debtRepay') debtRepay += t.amount;
     else if (fl === 'transfer') transfer += t.amount;
-    else expense += t.amount;
+    else { expense += t.amount; if (t.nonCash) cashIn += t.amount; }
   }
   return { from, to: slotDate, income, expense, debtRepay, transfer,
     net: income - expense - debtRepay - transfer + cashIn };
@@ -171,7 +173,7 @@ export function monthEndRows(data: {
   debts: Debt[]; debtPayments: DebtPayment[]; monthSnapshots: MonthSnapshot[];
 }, endMonth: string, count = 6): MonthEndRow[] {
   const nw = new Map(netWorthSeries(data.wallets, data.debts, data.debtPayments,
-    data.transactions, endMonth, count).map((r) => [r.month, r.total]));
+    data.transactions, endMonth, count, data.categories).map((r) => [r.month, r.total]));
   const frozen = new Map(data.monthSnapshots.map((r) => [r.month, r]));
   return Array.from({ length: count }, (_, i) => {
     const month = shiftMonth(endMonth, i - count + 1);
