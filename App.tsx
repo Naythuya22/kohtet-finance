@@ -414,7 +414,6 @@ function MonthSwitch({ ctx, s }: { ctx: Ctx; s: Styles }) {
 
 function Home({ ctx, s }: { ctx: Ctx; s: Styles }) {
   const { th, wallets, cats, txs, month, unit } = ctx;
-  const summary = useMemo(() => monthSummary(txs, month, unit, cats), [txs, month, unit, cats]);
   const total = wallets.filter((w) => !w.archived)
     .reduce((sum, w) => sum + walletBalance(w, txs), 0);
   const weak = useMemo(() => weaknesses(txs, cats, month, unit), [txs, cats, month, unit]);
@@ -427,23 +426,6 @@ function Home({ ctx, s }: { ctx: Ctx; s: Styles }) {
       <Text style={s.dim}>စုစုပေါင်း လက်ကျန်</Text>
       <Text style={s.bigNum}>{formatKyat(total)} ကျပ်</Text>
       <Text style={s.dim}>{monthLabel(month)} · {unit === 'all' ? 'အားလုံး' : UNIT_LABEL[unit]}</Text>
-    </View>
-    <View style={s.card}>
-      {([['ဝင်ငွေ', summary.income, th.green2, false],
-        ['ကုန်ကျစရိတ် (တကယ်)', summary.expense, th.red, false],
-        ['အကြွေးဆပ်', summary.debtRepay, th.muted, false],
-        ['ငွေလွဲ', summary.transfer, th.muted, false],
-        ['ကျန်', summary.net, summary.net >= 0 ? th.green2 : th.red, true]] as
-        [string, number, string, boolean][]).map(([label, value, color, signed], i) => (
-        <View key={label} style={[s.summaryRow, i > 0 && s.summaryRowBorder]}>
-          <Text style={s.rowText}>{label}</Text>
-          <Text style={[s.summaryNum, { color }]}>
-            {signed && value >= 0 ? '+' : ''}{formatKyat(value)} ကျပ်</Text>
-        </View>))}
-      <Text style={s.dim}>အရင်က ထွက်ငွေ {formatKyat(summary.totalOut)} = ကုန်ကျစရိတ်
-        {' '}{formatKyat(summary.expense)} + အကြွေးဆပ် {formatKyat(summary.debtRepay)}
-        {' '}+ ငွေလွဲ {formatKyat(summary.transfer)}။ ငွေ ပျောက်တာ မဟုတ်ပါ —
-        အကြွေးဆပ်နဲ့ ငွေလွဲကို ကုန်ကျစရိတ်က ခွဲပြတာပါ။</Text>
     </View>
     {(() => { const d = daySummary(txs, todayYangon(), cats);
       return (<View style={s.card}>
@@ -794,6 +776,7 @@ function Report({ ctx, s }: { ctx: Ctx; s: Styles }) {
   const { th, cats, txs, month, unit } = ctx;
   const [view, setView] = useState<'cat' | 'note' | 'monthly' | 'calendar'>('cat');
   const [kind, setKind] = useState<'income' | 'expense'>('expense');
+  const summary = useMemo(() => monthSummary(txs, month, unit, cats), [txs, month, unit, cats]);
   const rows = useMemo(() => compareCategories(txs, cats, month, kind, unit),
     [txs, cats, month, kind, unit]);
   const total = rows.reduce((sum, r) => sum + r.total, 0);
@@ -942,6 +925,23 @@ function Report({ ctx, s }: { ctx: Ctx; s: Styles }) {
         if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(file.uri);
       } catch { Alert.alert('CSV ထုတ်လို့ မရပါ'); }
     }}><Text style={s.btnText}>CSV ထုတ်မည် ({monthLabel(month)})</Text></Pressable>
+    <View style={s.card}>
+      {([['ဝင်ငွေ', summary.income, th.green2, false],
+        ['ကုန်ကျစရိတ် (တကယ်)', summary.expense, th.red, false],
+        ['အကြွေးဆပ်', summary.debtRepay, th.muted, false],
+        ['ငွေလွဲ', summary.transfer, th.muted, false],
+        ['ကျန်', summary.net, summary.net >= 0 ? th.green2 : th.red, true]] as
+        [string, number, string, boolean][]).map(([label, value, color, signed], i) => (
+        <View key={label} style={[s.summaryRow, i > 0 && s.summaryRowBorder]}>
+          <Text style={s.rowText}>{label}</Text>
+          <Text style={[s.summaryNum, { color }]}>
+            {signed && value >= 0 ? '+' : ''}{formatKyat(value)} ကျပ်</Text>
+        </View>))}
+      <Text style={s.dim}>အရင်က ထွက်ငွေ {formatKyat(summary.totalOut)} = ကုန်ကျစရိတ်
+        {' '}{formatKyat(summary.expense)} + အကြွေးဆပ် {formatKyat(summary.debtRepay)}
+        {' '}+ ငွေလွဲ {formatKyat(summary.transfer)}။ ငွေ ပျောက်တာ မဟုတ်ပါ —
+        အကြွေးဆပ်နဲ့ ငွေလွဲကို ကုန်ကျစရိတ်က ခွဲပြတာပါ။</Text>
+    </View>
   </ScrollView>);
 }
 
@@ -1258,7 +1258,7 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
     if (due.trim() && !dueNorm) { setMsg('ရက်စွဲ 2027-04-22 သို့မဟုတ် 2027/04/22 ပုံစံ ရိုက်ပါ'); return; }
     const existing = findExistingDebt(debts, person, dir, unit);
     if (existing) {
-      setMsg(`${existing.person} စာရင်း ရှိပြီးသား — အပေါ်က ကတ်မှာ "အကြွေး ထပ်ထည့်မည်" နှိပ်ပါနော်`);
+      setMsg(`${existing.person} စာရင်း ရှိပြီးသား — အပေါ်က ကတ်မှာ "ထည့်မည်" နှိပ်ပါနော်`);
       setTopFor(existing.id); setTopText(amountText); return;
     }
     await addDebt({ ownerId: DEFAULT_OWNER_ID, person: person.trim(), direction: dir,
@@ -1331,13 +1331,13 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
         {dueSoon && <Text style={{ color: th.red }}>
           {d.dueDate !== null && d.dueDate < today ? 'ရက်ကျော်နေပြီ' : 'ဆပ်ရမည့်ရက် နီးပြီ'}</Text>}
         {topFor !== d.id && payFor !== d.id && (
-          <View style={s.row3}>
+          <View style={s.debtBtnRow}>
             {rem > 0 && (
-              <Pressable style={[s.btn, { flex: 1 }]} onPress={() => { setPayFor(d.id); setPayText(''); }}>
-                <Text style={s.btnText}>{d.direction === 'i_owe' ? 'ဆပ်မည်' : 'ရပြီ မှတ်မည်'}</Text></Pressable>)}
-            <Pressable style={[s.btn, { flex: 1, backgroundColor: th.green2 }]}
+              <Pressable style={s.debtBtn} onPress={() => { setPayFor(d.id); setPayText(''); }}>
+                <Text style={s.debtBtnText}>{d.direction === 'i_owe' ? 'ဆပ်မည်' : 'ရပြီ'}</Text></Pressable>)}
+            <Pressable style={s.debtBtnAlt}
               onPress={() => { setTopFor(d.id); setTopText(''); setTopDue(''); setTopNote(''); }}>
-              <Text style={s.btnText}>အကြွေး ထပ်ထည့်မည်</Text></Pressable>
+              <Text style={s.debtBtnAltText}>ထည့်မည်</Text></Pressable>
           </View>)}
         {topFor === d.id && (<View style={{ gap: 8 }}>
           <Text style={s.label}>{d.person} ကို အကြွေး ထပ်ထည့်ရန် (လက်ရှိ ကျန် {formatKyat(rem)})</Text>
@@ -1352,7 +1352,7 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
           <View style={s.row3}>
             <Pressable style={[s.btn, { flex: 1, backgroundColor: th.green2 }]}
               onPress={() => topUp(d)}>
-              <Text style={s.btnText}>ထပ်ထည့်မည်</Text></Pressable>
+              <Text style={s.btnText}>ထည့်မည်</Text></Pressable>
             <Pressable style={[s.btn, { flex: 1 }]} onPress={() => setTopFor(null)}>
               <Text style={s.btnText}>မလုပ်တော့ပါ</Text></Pressable>
           </View>
@@ -1382,7 +1382,7 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
       </View>);
     })}
     <Text style={s.h}>အကြွေး အသစ် ထည့်ရန်</Text>
-    <Text style={s.dim}>ရှိပြီးသား လူဆိုရင် အပေါ်က ကတ်မှာ "အကြွေး ထပ်ထည့်မည်" နှိပ်ပါ — ကတ် အသစ် မဖြစ်ပါ။</Text>
+    <Text style={s.dim}>ရှိပြီးသား လူဆိုရင် အပေါ်က ကတ်မှာ "ထည့်မည်" နှိပ်ပါ — ကတ် အသစ် မဖြစ်ပါ။</Text>
     <TextInput style={s.input} value={person} onChangeText={setPerson}
       placeholder="လူနာမည်" placeholderTextColor={th.muted} />
     <TextInput style={s.input} value={amountText} onChangeText={setAmountText}
@@ -1692,6 +1692,13 @@ function makeStyles(th: Theme) {
     smallBtn: { backgroundColor: th.green, borderRadius: 12, paddingHorizontal: 16,
       justifyContent: 'center' },
     btnText: { color: '#fff', fontWeight: '700', fontSize: 15 },
+    debtBtnRow: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8 },
+    debtBtn: { backgroundColor: th.green, borderRadius: 999,
+      paddingHorizontal: 20, paddingVertical: 8, alignItems: 'center' },
+    debtBtnText: { color: '#fff', fontWeight: '700', fontSize: 14 },
+    debtBtnAlt: { borderWidth: 1, borderColor: th.green, borderRadius: 999,
+      paddingHorizontal: 20, paddingVertical: 8, alignItems: 'center' },
+    debtBtnAltText: { color: th.green, fontWeight: '700', fontSize: 14 },
     segRow: { flexDirection: 'row', backgroundColor: th.card, borderWidth: 1,
       borderColor: th.border, borderRadius: 999, padding: 4, gap: 4 },
     seg: { flex: 1, borderRadius: 999, paddingVertical: 9, alignItems: 'center' },

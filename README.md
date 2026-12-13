@@ -71,7 +71,7 @@ Icon is a placeholder copied from koncar; replace `assets/icon.png`.
 - Restore warns with the backup date and flags backups older than the
   current newest entry (numbers go backwards; re-import risk).
 
-## v0.5.1 Koncar import — decisions encoded, NOT built yet
+## Koncar import (future) — decisions encoded, NOT built yet
 
 Decided (PLAN-2026-12-13): import gross freight income only
 (category ကုန်ကားငွေ, `source='koncar'`, `sourceRef`=trip id, unique
@@ -96,3 +96,8 @@ backup confirmed, single-phone assumption, MMK only.
 - New-debt form blocks a duplicate card for same person+direction+unit
   and jumps to that card's top-up form with the amount prefilled.
 - No schema change (still v5), snapshot still v2.
+
+## v0.5.2 (summary card moved)
+- Month summary card (income / true expense / debt repay / transfer / net +
+  explanation) moved from Home to the bottom of the Report page, below the
+  CSV button. Same monthSummary numbers, respects selected month + unit.
