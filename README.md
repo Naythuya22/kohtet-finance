@@ -152,3 +152,14 @@ backup confirmed, single-phone assumption, MMK only.
   amount right, divider before လက်ကျန်ငွေ); အကြွေးဆပ် amount is red;
   the 21:00 notification caption line was removed. UI only, no schema/data
   change.
+
+## v0.5.8 (clean rows + entry reorder)
+
+- Net-worth wallet row renamed စုစုပေါင်း ငွေကျပ်; two entry-screen notes removed;
+  amount input moved above save; month insight clean rows; summary card above
+  month insight; (တကယ်) removed.
+
+## v0.5.7 (net worth card rows)
+- Home အသားတင် ပိုင်ဆိုင်မှု card is now one-line rows (အိတ်များ /
+  ကုန်ပစ္စည်း / ရစရာ / ပေးစရာ shown negative red / အသားတင် total,
+  no ကျပ် suffix, no wrap on phone). UI only, no schema/data change.

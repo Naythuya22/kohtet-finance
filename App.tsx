@@ -515,12 +515,27 @@ function Home({ ctx, s }: { ctx: Ctx; s: Styles }) {
       return (<>
       <Pressable style={s.card} onPress={() => ctx.openScreen('networth')}>
         <Text style={s.h2}>အသားတင် ပိုင်ဆိုင်မှု</Text>
-        <Text style={[s.bigNum2, { color: nw.total >= 0 ? th.green2 : th.red }]}>
-          {formatKyat(nw.total)} ကျပ်</Text>
-        <Text style={s.dim}>အိတ် {formatKyat(nw.walletsTotal)}
-          {nw.inventory !== 0 ? ` + ကုန်ပစ္စည်း ${formatKyat(nw.inventory)}` : ''}
-          {' '}+ ရစရာ {formatKyat(nw.receivable)}
-          {' '}− ပေးစရာ {formatKyat(nw.payable)} · နှိပ်ပြီး ဇယား ကြည့်ရန်</Text>
+        <View style={s.summaryRow}><Text style={s.rowText}>စုစုပေါင်း ငွေကျပ်</Text>
+          <Text numberOfLines={1} style={[s.rowText, { fontWeight: '700' }]}>
+            {formatKyat(nw.walletsTotal)}</Text></View>
+        <View style={[s.summaryRow, s.summaryRowBorder]}>
+          <Text style={s.rowText}>ကုန်ပစ္စည်း</Text>
+          <Text numberOfLines={1} style={[s.rowText, { fontWeight: '700' }]}>
+            {formatKyat(nw.inventory)}</Text></View>
+        <View style={[s.summaryRow, s.summaryRowBorder]}>
+          <Text style={s.rowText}>ရစရာ</Text>
+          <Text numberOfLines={1} style={[s.rowText, { fontWeight: '700' }]}>
+            {formatKyat(nw.receivable)}</Text></View>
+        <View style={[s.summaryRow, s.summaryRowBorder]}>
+          <Text style={s.rowText}>ပေးစရာ</Text>
+          <Text numberOfLines={1}
+            style={[s.rowText, { color: th.red, fontWeight: '700' }]}>
+            {nw.payable > 0 ? `-${formatKyat(nw.payable)}` : formatKyat(nw.payable)}</Text></View>
+        <View style={[s.summaryRow, s.summaryRowBorder]}>
+          <Text style={[s.rowText, { fontWeight: '700' }]}>အသားတင်</Text>
+          <Text numberOfLines={1} adjustsFontSizeToFit
+            style={[s.summaryNum, { color: nw.total >= 0 ? th.green2 : th.red }]}>
+            {formatKyat(nw.total)}</Text></View>
       </Pressable>
       <Pressable style={s.card} onPress={() => ctx.openScreen('goals')}>
         <Text style={s.h2}>စုငွေ ပန်းတိုင်</Text>
@@ -693,7 +708,6 @@ function AddScreen({ ctx, s, onDone }: { ctx: Ctx; s: Styles; onDone: () => void
             onPress={() => { setType(t); setCategoryId(null); setDebtId(null); }}>
             <Text style={[s.segText, type === t && s.segTextActive]}>{label}</Text></Pressable>))}
     </View>
-    <Text style={s.dim}>ထွက်ငွေ/ဝင်ငွေ = စုစုပေါင်း ပြောင်းမယ် · ကိုယ့်အိတ်လွှဲ = ငွေ နေရာပဲ ပြောင်းမယ်</Text>
     <Text style={s.label}>လုပ်ငန်း</Text>
     <View style={s.chipRow}>
       {(['shop', 'car', 'personal'] as Unit[]).map((u) => (
@@ -733,6 +747,11 @@ function AddScreen({ ctx, s, onDone }: { ctx: Ctx; s: Styles; onDone: () => void
             </Pressable>); })}
       </>)}
     </>)}
+    <Text style={s.label}>မှတ်ချက်</Text>
+    <TextInput style={s.input} value={note} onChangeText={setNote} placeholderTextColor={th.muted}
+      placeholder="လူနာမည် · အကြောင်း" />
+    <Text style={s.label}>နေ့စွဲ (YYYY-MM-DD)</Text>
+    <TextInput style={s.input} value={date} onChangeText={setDate} />
     <Text style={s.label}>ပမာဏ (နှိပ်ပြီး ရိုက်ပါ)</Text>
     <View style={s.card}>
       <TextInput style={[s.bigNum, s.amountInput,
@@ -750,13 +769,6 @@ function AddScreen({ ctx, s, onDone }: { ctx: Ctx; s: Styles; onDone: () => void
       <Pressable style={s.chip} onPress={() => setDigits('')}>
         <Text style={s.chipText}>ရှင်းမည်</Text></Pressable>
     </View>
-    <Text style={s.label}>မှတ်ချက်</Text>
-    <TextInput style={s.input} value={note} onChangeText={setNote} placeholderTextColor={th.muted}
-      placeholder="လူနာမည် · အကြောင်း" />
-    <Text style={s.dim}>ပုံစံ: လူနာမည် · အကြောင်း (ဥပမာ ကိုမျိုး · ဆီဖိုး) — ဒီလို ရေးရင်
-      အစီရင်ခံမှာ လူအလိုက် စုပြီး ပြပေးမယ်</Text>
-    <Text style={s.label}>နေ့စွဲ (YYYY-MM-DD)</Text>
-    <TextInput style={s.input} value={date} onChangeText={setDate} />
     {!!err && <Text style={s.err}>{err}</Text>}
     <Pressable style={s.btn} onPress={() => save()} disabled={saving}>
       <Text style={s.btnText}>{saving ? 'သိမ်းနေပါတယ်…' : 'သိမ်းမည်'}</Text></Pressable>
@@ -960,32 +972,9 @@ function Report({ ctx, s }: { ctx: Ctx; s: Styles }) {
       </View>
       <Text style={s.dim}>အနီ ရင့်လေ အဲဒီနေ့ ထွက်ငွေ များလေ။</Text>
     </View>)}
-    {(() => { const ins = monthInsight(txs, month, todayYangon(), unit, cats);
-      return (<View style={s.card}>
-        <Text style={s.h2}>လအကျဉ်း</Text>
-        <Text style={s.rowText}>လက်ကျန်ငွေ <Text style={{ fontWeight: '700',
-          color: ins.net >= 0 ? th.green2 : th.red }}>
-          {ins.net >= 0 ? '+' : ''}{formatKyat(ins.net)} ကျပ်</Text></Text>
-        <Text style={s.rowText}>အများဆုံး သုံးတာ: {catName(ins.topExpenseCategoryId)}
-          {' '}({formatKyat(ins.topExpenseTotal)})</Text>
-        <Text style={s.rowText}>နေ့တိုင်း ပျမ်းမျှ ကုန်ကျစရိတ်: {formatKyat(ins.dailyAvgExpense)} ကျပ်</Text>
-        <Text style={s.rowText}>လကုန် ခန့်မှန်း ကုန်ကျစရိတ်: {formatKyat(ins.projectedExpense)} ကျပ်
-          {' '}· လက်ကျန်ငွေ <Text style={{ color: ins.projectedNet >= 0 ? th.green2 : th.red }}>
-          {ins.projectedNet >= 0 ? '+' : ''}{formatKyat(ins.projectedNet)}</Text></Text>
-      </View>); })()}
-    <Pressable style={s.btn} onPress={async () => {
-      try {
-        const rows = txs.filter((x) => x.date.startsWith(month) &&
-          (unit === 'all' || (x.unit ?? 'personal') === unit));
-        const file = new File(Paths.cache, `kohtet-finance-${month}.csv`);
-        if (file.exists) file.delete();
-        file.create(); file.write(buildCsv(rows, ctx.wallets, cats));
-        if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(file.uri);
-      } catch { Alert.alert('CSV ထုတ်လို့ မရပါ'); }
-    }}><Text style={s.btnText}>CSV ထုတ်မည် ({monthLabel(month)})</Text></Pressable>
     <View style={s.card}>
       {([['ဝင်ငွေ', summary.income, th.green2, false],
-        ['ကုန်ကျစရိတ် (တကယ်)', summary.expense, th.red, false],
+        ['ကုန်ကျစရိတ်', summary.expense, th.red, false],
         ...(summary.debtBorrow > 0 ? [['အကြွေးယူ', summary.debtBorrow, th.muted, false]] : []),
         ...(summary.debtLend > 0 ? [['အကြွေးပေး', summary.debtLend, th.muted, false]] : []),
         ...(summary.debtCollect > 0 ? [['အကြွေးရ', summary.debtCollect, th.muted, false]] : []),
@@ -1003,6 +992,39 @@ function Report({ ctx, s }: { ctx: Ctx; s: Styles }) {
             {signed && value >= 0 ? '+' : ''}{formatKyat(value)} ကျပ်</Text>
         </View>))}
     </View>
+    {(() => { const ins = monthInsight(txs, month, todayYangon(), unit, cats);
+      const row = (label: string, value: string, color?: string, bold = false) => (
+        <View style={[s.summaryRow, s.summaryRowBorder]}>
+          <Text style={[s.rowText, bold && { fontWeight: '700' }]}>{label}</Text>
+          <Text numberOfLines={1} style={[s.rowText,
+            { fontWeight: '700', color: color ?? th.text }]}>{value}</Text>
+        </View>);
+      return (<View style={s.card}>
+        <Text style={s.h2}>လအကျဉ်း</Text>
+        <View style={s.summaryRow}>
+          <Text style={s.rowText}>လက်ကျန်ငွေ</Text>
+          <Text numberOfLines={1} style={[s.rowText,
+            { fontWeight: '700', color: ins.net >= 0 ? th.green2 : th.red }]}>
+            {ins.net >= 0 ? '+' : ''}{formatKyat(ins.net)}</Text>
+        </View>
+        {row('အများဆုံး သုံးတာ', catName(ins.topExpenseCategoryId))}
+        {row('အများဆုံး ပမာဏ', formatKyat(ins.topExpenseTotal))}
+        {row('နေ့တိုင်း ပျမ်းမျှ', formatKyat(ins.dailyAvgExpense))}
+        {row('လကုန် ခန့်မှန်း ကုန်ကျ', formatKyat(ins.projectedExpense))}
+        {row('လကုန် လက်ကျန်ငွေ',
+          `${ins.projectedNet >= 0 ? '+' : ''}${formatKyat(ins.projectedNet)}`,
+          ins.projectedNet >= 0 ? th.green2 : th.red, true)}
+      </View>); })()}
+    <Pressable style={s.btn} onPress={async () => {
+      try {
+        const rows = txs.filter((x) => x.date.startsWith(month) &&
+          (unit === 'all' || (x.unit ?? 'personal') === unit));
+        const file = new File(Paths.cache, `kohtet-finance-${month}.csv`);
+        if (file.exists) file.delete();
+        file.create(); file.write(buildCsv(rows, ctx.wallets, cats));
+        if (await Sharing.isAvailableAsync()) await Sharing.shareAsync(file.uri);
+      } catch { Alert.alert('CSV ထုတ်လို့ မရပါ'); }
+    }}><Text style={s.btnText}>CSV ထုတ်မည် ({monthLabel(month)})</Text></Pressable>
   </ScrollView>);
 }
 
@@ -1816,10 +1838,27 @@ function NetWorthScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
       </View>))}
     <View style={s.card}>
       <Text style={s.h2}>အသေးစိတ်</Text>
-      <Text style={s.rowText}>အိတ် စုစုပေါင်း: {formatKyat(nw.walletsTotal)}</Text>
-      <Text style={s.rowText}>ကုန်ပစ္စည်း: +{formatKyat(nw.inventory)}</Text>
-      <Text style={s.rowText}>ရစရာ: +{formatKyat(nw.receivable)}</Text>
-      <Text style={s.rowText}>ပေးစရာ: −{formatKyat(nw.payable)}</Text>
+      <View style={s.summaryRow}><Text style={s.rowText}>စုစုပေါင်း ငွေကျပ်</Text>
+        <Text numberOfLines={1} style={[s.rowText, { fontWeight: '700' }]}>
+          {formatKyat(nw.walletsTotal)}</Text></View>
+      <View style={[s.summaryRow, s.summaryRowBorder]}>
+        <Text style={s.rowText}>ကုန်ပစ္စည်း</Text>
+        <Text numberOfLines={1} style={[s.rowText, { fontWeight: '700' }]}>
+          {formatKyat(nw.inventory)}</Text></View>
+      <View style={[s.summaryRow, s.summaryRowBorder]}>
+        <Text style={s.rowText}>ရစရာ</Text>
+        <Text numberOfLines={1} style={[s.rowText, { fontWeight: '700' }]}>
+          {formatKyat(nw.receivable)}</Text></View>
+      <View style={[s.summaryRow, s.summaryRowBorder]}>
+        <Text style={s.rowText}>ပေးစရာ</Text>
+        <Text numberOfLines={1}
+          style={[s.rowText, { color: th.red, fontWeight: '700' }]}>
+          {nw.payable > 0 ? `-${formatKyat(nw.payable)}` : formatKyat(nw.payable)}</Text></View>
+      <View style={[s.summaryRow, s.summaryRowBorder]}>
+        <Text style={[s.rowText, { fontWeight: '700' }]}>အသားတင်</Text>
+        <Text numberOfLines={1} adjustsFontSizeToFit
+          style={[s.summaryNum, { color: nw.total >= 0 ? th.green2 : th.red }]}>
+          {formatKyat(nw.total)}</Text></View>
     </View>
   </ScrollView>);
 }
