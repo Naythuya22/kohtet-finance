@@ -77,6 +77,19 @@ async function ensureFlagCategory(cats: Category[], name: string,
 }
 const monthLabel = (m: string) => `${MONTH_MY[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
 
+// One clean line: label left, value right-aligned on the same line (v0.5.9).
+function CleanRow({ s, label, value, color, bold, wrap }:
+  { s: Styles; label: string; value: string; color?: string;
+    bold?: boolean; wrap?: boolean }) {
+  return (<View style={s.cleanRow}>
+    <Text style={s.cleanLabel} numberOfLines={1}>{label}</Text>
+    <Text numberOfLines={wrap ? undefined : 1} adjustsFontSizeToFit={!wrap}
+      style={[s.cleanValue, { fontWeight: bold ? '800' : '600',
+        ...(color ? { color } : {}) },
+        wrap && { flexShrink: 1, maxWidth: '68%' }]}>{value}</Text>
+  </View>);
+}
+
 interface Theme {
   dark: boolean; bg: string; card: string; border: string; green: string;
   green2: string; red: string; text: string; muted: string; donut: string[];
@@ -431,6 +444,7 @@ function Home({ ctx, s }: { ctx: Ctx; s: Styles }) {
   const weak = useMemo(() => weaknesses(txs, cats, month, unit), [txs, cats, month, unit]);
   const profits = useMemo(() => unitProfits(txs, month, cats), [txs, month, cats]);
   const catName = (id: number | null) => cats.find((c) => c.id === id)?.name ?? '—';
+  const [openUnit, setOpenUnit] = useState<Unit | null>(null);
   return (<ScrollView contentContainerStyle={s.pad}>
     <Text style={s.title}>ကိုထက် ငွေစာရင်း</Text>
     <UnitSwitch ctx={ctx} s={s} />
@@ -468,10 +482,10 @@ function Home({ ctx, s }: { ctx: Ctx; s: Styles }) {
       return (<>
       <Pressable style={s.card} onPress={() => ctx.openScreen('debts')}>
         <Text style={s.h2}>အကြွေး</Text>
-        <View style={s.row3}>
-          <Text style={[s.rowText, { flex: 1 }]}>ရစရာ <Text style={{ color: th.green2, fontWeight: '700' }}>{formatKyat(dt.receivable)}</Text></Text>
-          <Text style={[s.rowText, { flex: 1 }]}>ပေးစရာ <Text style={{ color: th.red, fontWeight: '700' }}>{formatKyat(dt.payable)}</Text></Text>
-        </View>
+        <CleanRow s={s} label="ရစရာ" value={formatKyat(dt.receivable)}
+          color={th.green2} bold />
+        <CleanRow s={s} label="ပေးစရာ" value={formatKyat(dt.payable)}
+          color={th.red} bold />
         {dt.dueSoon > 0 && <Text style={{ color: th.red }}>ရက်နီး/ကျော် {dt.dueSoon} ခု ရှိတယ်</Text>}
         <Text style={s.dim}>နှိပ်ပြီး အကြွေး စီမံရန်</Text>
       </Pressable>
@@ -493,15 +507,26 @@ function Home({ ctx, s }: { ctx: Ctx; s: Styles }) {
     {unit === 'all' && (<>
     <Text style={s.h}>လုပ်ငန်းအလိုက် အမြတ်</Text>
     {profits.map((p) => (
-      <View key={p.unit} style={s.card}>
+      <Pressable key={p.unit} style={s.card}
+        onPress={() => setOpenUnit(openUnit === p.unit ? null : p.unit)}>
         <View style={s.listCardInner}>
           <View style={[s.dot, { backgroundColor: p.unit === 'shop' ? th.green : p.unit === 'car' ? '#7E97B8' : '#D3BE93' }]} />
-          <Text style={s.h2}>{UNIT_LABEL[p.unit]}</Text>
+          <Text style={[s.h2, { flex: 1 }]}>{UNIT_LABEL[p.unit]}</Text>
+          <Text numberOfLines={1} adjustsFontSizeToFit
+            style={[s.summaryNum, { color: p.net >= 0 ? th.green2 : th.red }]}>
+            {p.net >= 0 ? '+' : ''}{formatKyat(p.net)}</Text>
         </View>
-        <Text style={[s.bigNum2, { color: p.net >= 0 ? th.green2 : th.red }]}>
-          {p.net >= 0 ? '+' : ''}{formatKyat(p.net)} ကျပ်</Text>
-        <Text style={s.dim}>ဝင်ငွေ {formatKyat(p.income)} · ကုန်ကျစရိတ် {formatKyat(p.expense)}{p.debtRepay > 0 ? ` · အကြွေးဆပ် ${formatKyat(p.debtRepay)}` : ''}{p.transfer > 0 ? ` · ငွေလွဲ ${formatKyat(p.transfer)}` : ''}</Text>
-      </View>))}
+        {openUnit === p.unit && (<>
+          <CleanRow s={s} label="ဝင်ငွေ" value={formatKyat(p.income)}
+            color={th.green2} />
+          <CleanRow s={s} label="ကုန်ကျစရိတ်" value={formatKyat(p.expense)}
+            color={th.red} />
+          {p.debtRepay > 0 && <CleanRow s={s} label="အကြွေးဆပ်"
+            value={formatKyat(p.debtRepay)} color={th.red} />}
+          {p.transfer > 0 && <CleanRow s={s} label="ငွေလွဲ"
+            value={formatKyat(p.transfer)} />}
+        </>)}
+      </Pressable>))}
     </>)}
     <Text style={s.h}>အိတ်များ</Text>
     {wallets.filter((w) => !w.archived).map((w, i) => (
@@ -543,9 +568,16 @@ function Home({ ctx, s }: { ctx: Ctx; s: Styles }) {
           ? <Text style={s.dim}>မရှိသေးပါ — နှိပ်ပြီး ထည့်ရန်</Text>
           : active.slice(0, 3).map((g) => { const pr = goalProgress(g, ctx.contributions);
             return (<View key={g.id} style={{ gap: 4 }}>
-              <Text style={s.rowText}>{g.name} — {formatKyat(pr.saved)} / {formatKyat(g.target)} ({pr.pct}%)</Text>
+              <View style={s.listCardInner}>
+                <Text style={[s.rowText, { flex: 1 }]} numberOfLines={1}>{g.name}</Text>
+                <Text style={{ color: pr.done ? th.green2 : th.text, fontWeight: '700' }}>
+                  {pr.done ? 'ပြည့်ပြီ ✓' : `${pr.pct}%`}</Text>
+              </View>
               <View style={s.barTrack}><View style={[s.barFill,
                 { width: `${pr.pct}%`, backgroundColor: th.green }]} /></View>
+              <CleanRow s={s} label="စုပြီး" value={formatKyat(pr.saved)}
+                color={th.green2} />
+              <CleanRow s={s} label="ပန်းတိုင်" value={formatKyat(g.target)} />
             </View>); })}
         <Text style={s.dim}>နှိပ်ပြီး စီမံရန်</Text>
       </Pressable></>); })()}
@@ -901,8 +933,11 @@ function Report({ ctx, s }: { ctx: Ctx; s: Styles }) {
             {r.budget > 0 && total > 0 && (<View style={[s.budgetMark,
               { left: `${Math.min(100, (r.budget / Math.max(total, r.total)) * 100)}%` }]} />)}
           </View>
-          {r.budget > 0 && (<Text style={[s.dim, r.overBudget && { color: th.red }]}>
-            ဘတ်ဂျက် {formatKyat(r.budget)}{r.overBudget ? ' — ကျော်နေပြီ' : ''}</Text>)}
+          {r.budget > 0 && (<>
+            <CleanRow s={s} label="ဘတ်ဂျက်" value={formatKyat(r.budget)} />
+            {r.overBudget && <CleanRow s={s} label="ကျော်နေပြီ"
+              value={formatKyat(r.total - r.budget)} color={th.red} bold />}
+          </>)}
         </Pressable>);
       })}
       <Text style={s.dim}>အမျိုးအစား နှိပ်ရင် အဲဒီ စာရင်းတွေ ပြမယ်။ % က ပြီးခဲ့တဲ့လနဲ့ ယှဉ်ထားတာ။</Text>
@@ -912,15 +947,20 @@ function Report({ ctx, s }: { ctx: Ctx; s: Styles }) {
       {notes.map((g) => (
         <View key={g.label} style={s.listCardCol}>
           <View style={s.listCardInner}>
-            <Text style={[s.rowText, { flex: 1 }]}>{g.label}</Text>
-            <Text style={s.dim}>{g.count} ခု</Text>
-            <Text style={[s.rowText, { fontWeight: '700',
-              color: g.net >= 0 ? th.green2 : th.red }]}>
+            <Text style={[s.rowText, { flex: 1 }]} numberOfLines={1}>{g.label}</Text>
+            <Text numberOfLines={1} adjustsFontSizeToFit
+              style={[s.rowText, { fontWeight: '700',
+                color: g.net >= 0 ? th.green2 : th.red }]}>
               {g.net >= 0 ? '+' : ''}{formatKyat(g.net)}</Text>
           </View>
-          <Text style={s.dim}>ဝင် {formatKyat(g.income)} · ကုန်ကျ {formatKyat(g.expense)}
-            {g.debtRepay > 0 ? ` · အကြွေးဆပ် ${formatKyat(g.debtRepay)}` : ''}
-            {g.transfer > 0 ? ` · ငွေလွဲ ${formatKyat(g.transfer)}` : ''}</Text>
+          {g.income > 0 && <CleanRow s={s} label="ဝင်"
+            value={formatKyat(g.income)} color={th.green2} />}
+          {g.expense > 0 && <CleanRow s={s} label="ကုန်ကျ"
+            value={formatKyat(g.expense)} color={th.red} />}
+          {g.debtRepay > 0 && <CleanRow s={s} label="အကြွေးဆပ်"
+            value={formatKyat(g.debtRepay)} color={th.red} />}
+          {g.transfer > 0 && <CleanRow s={s} label="ငွေလွဲ"
+            value={formatKyat(g.transfer)} />}
         </View>))}
       <Text style={s.dim}>လူနာမည် (payee) ရှိရင် အဲဒီနာမည်နဲ့ စုတယ်၊ မရှိရင် မှတ်ချက်
         "·" မတိုင်ခင် အပိုင်းနဲ့ စုတယ်။ ရေးပုံ ကွဲရင် ကွဲတဲ့အတိုင်း ပြတယ်။</Text>
@@ -943,17 +983,27 @@ function Report({ ctx, s }: { ctx: Ctx; s: Styles }) {
     </View>)}
     {view === 'monthly' && (<View style={s.card}>
       <Text style={s.h2}>လအဆုံး မှတ်တမ်း</Text>
-      {monthEnds.slice().reverse().map((r) => (
-        <View key={r.month} style={{ gap: 2, paddingVertical: 6 }}>
-          <Text style={s.rowText}>{monthLabel(r.month)} — လက်ကျန်ငွေ
-            {' '}<Text style={{ fontWeight: '700', color: r.net >= 0 ? th.green2 : th.red }}>
-              {r.net >= 0 ? '+' : ''}{formatKyat(r.net)}</Text>
-            {' '}· အသားတင် {formatKyat(r.netWorth)}</Text>
-          <Text style={s.dim}>ဝင် {formatKyat(r.income)} · ကုန်ကျ {formatKyat(r.expense)}
-            {r.debtRepay > 0 ? ` · အကြွေးဆပ် ${formatKyat(r.debtRepay)}` : ''}
-            {r.transfer > 0 ? ` · ငွေလွဲ ${formatKyat(r.transfer)}` : ''}
-            {r.frozen ? (r.frozen.estimated ? ' · မှတ်တမ်း ခန့်မှန်း' : ' · မှတ်တမ်း သိမ်းပြီး') : ''}
-            {r.editedAfterFreeze ? ' · သိမ်းပြီးမှ ပြင်ထားတာ ရှိတယ်' : ''}</Text>
+      {monthEnds.slice().reverse().map((r, i) => (
+        <View key={r.month}
+          style={[{ gap: 2, paddingVertical: 6 }, i > 0 && s.summaryRowBorder]}>
+          <Text style={s.h2}>{monthLabel(r.month)}</Text>
+          <CleanRow s={s} label="လက်ကျန်ငွေ" bold
+            value={`${r.net >= 0 ? '+' : ''}${formatKyat(r.net)}`}
+            color={r.net >= 0 ? th.green2 : th.red} />
+          <CleanRow s={s} label="အသားတင်" value={formatKyat(r.netWorth)}
+            color={r.netWorth >= 0 ? th.green2 : th.red} />
+          <CleanRow s={s} label="ဝင်" value={formatKyat(r.income)}
+            color={th.green2} />
+          <CleanRow s={s} label="ကုန်ကျ" value={formatKyat(r.expense)}
+            color={th.red} />
+          {r.debtRepay > 0 && <CleanRow s={s} label="အကြွေးဆပ်"
+            value={formatKyat(r.debtRepay)} color={th.red} />}
+          {r.transfer > 0 && <CleanRow s={s} label="ငွေလွဲ"
+            value={formatKyat(r.transfer)} />}
+          {r.frozen && <Text style={s.dim}>
+            {r.frozen.estimated ? 'မှတ်တမ်း ခန့်မှန်း' : 'မှတ်တမ်း သိမ်းပြီး'}</Text>}
+          {r.editedAfterFreeze &&
+            <Text style={s.dim}>သိမ်းပြီးမှ ပြင်ထားတာ ရှိတယ်</Text>}
         </View>))}
     </View>)}
     {view === 'calendar' && (<View style={s.card}>
@@ -1437,19 +1487,24 @@ function DebtKindPicker({ ctx, s, direction, kind, setKind, catId, setCatId, amo
         </Pressable>))}</View>
     </>)}
     {pv && (<View style={s.miniCard}>
-      <Text style={s.dim}>ဒီလို ဖြစ်မယ် ({formatKyat(amount)} ကျပ်)</Text>
-      <Text style={s.rowText}>ငွေသား {pv.cashDelta === 0 ? 'မပြောင်း' : signed(pv.cashDelta)}
-        {' · '}{direction === 'i_owe' ? 'ပေးစရာ' : 'ရစရာ'} {signed(
-          direction === 'i_owe' ? pv.payableDelta : pv.receivableDelta)}</Text>
-      {pv.inventoryDelta > 0 && <Text style={s.rowText}>
-        ကုန်ပစ္စည်း {signed(pv.inventoryDelta)}</Text>}
-      {pv.expenseDelta > 0 && <Text style={s.rowText}>
-        ကုန်ကျစရိတ် {signed(pv.expenseDelta)}</Text>}
-      {pv.incomeDelta > 0 && <Text style={s.rowText}>
-        ဝင်ငွေ {signed(pv.incomeDelta)}</Text>}
-      <Text style={[s.rowText, { fontWeight: '700',
-        color: pv.netWorthDelta === 0 ? th.text : pv.netWorthDelta > 0 ? th.green2 : th.red }]}>
-        အသားတင် {pv.netWorthDelta === 0 ? 'မပြောင်း' : signed(pv.netWorthDelta)}</Text>
+      <Text style={s.dim}>ဒီလို ဖြစ်မယ်</Text>
+      <CleanRow s={s} label="ပမာဏ" value={formatKyat(amount)} bold />
+      <CleanRow s={s} label="ငွေသား"
+        value={pv.cashDelta === 0 ? 'မပြောင်း' : signed(pv.cashDelta)}
+        color={pv.cashDelta > 0 ? th.green2 : pv.cashDelta < 0 ? th.red : undefined} />
+      {pv.inventoryDelta > 0 && <CleanRow s={s} label="ကုန်ပစ္စည်း"
+        value={signed(pv.inventoryDelta)} color={th.green2} />}
+      {pv.expenseDelta > 0 && <CleanRow s={s} label="ကုန်ကျစရိတ်"
+        value={signed(pv.expenseDelta)} color={th.red} />}
+      {pv.incomeDelta > 0 && <CleanRow s={s} label="ဝင်ငွေ"
+        value={signed(pv.incomeDelta)} color={th.green2} />}
+      <CleanRow s={s} label={direction === 'i_owe' ? 'ပေးစရာ' : 'ရစရာ'}
+        value={signed(direction === 'i_owe' ? pv.payableDelta : pv.receivableDelta)}
+        color={direction === 'i_owe' ? th.red : th.green2} />
+      <CleanRow s={s} label="အသားတင်" bold
+        value={pv.netWorthDelta === 0 ? 'မပြောင်း' : signed(pv.netWorthDelta)}
+        color={pv.netWorthDelta > 0 ? th.green2 :
+          pv.netWorthDelta < 0 ? th.red : undefined} />
     </View>)}
   </View>);
 }
@@ -1567,9 +1622,12 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
       <View style={[s.miniCard, { flex: 1 }]}><Text style={s.dim}>ပေးစရာ စုစုပေါင်း</Text>
         <Text style={[s.miniNum, { color: th.red }]}>{formatKyat(totals.payable)}</Text></View>
     </View>
-    {inventory !== 0 && <Text style={s.dim}>
-      ကုန်ပစ္စည်း ပိုင်ဆိုင်မှု {formatKyat(inventory)} ကျပ် — ပစ္စည်း လျော့ရင်
-      ဆက်တင် → ကုန်ပစ္စည်း ညှိရန် မှာ အမှန်အတိုင်း ညှိပါ</Text>}
+    {inventory !== 0 && (<View style={s.miniCard}>
+      <CleanRow s={s} label="ကုန်ပစ္စည်း ပိုင်ဆိုင်မှု"
+        value={formatKyat(inventory)} bold />
+      <Text style={s.dim}>ပစ္စည်း လျော့ရင် ဆက်တင် → ကုန်ပစ္စည်း ညှိရန် မှာ
+        အမှန်အတိုင်း ညှိပါ</Text>
+    </View>)}
     <View style={s.segRow}>
       {([['i_owe', 'ပေးစရာ'], ['owe_me', 'ရစရာ']] as [DebtDirection, string][]).map(([d, label]) => (
         <Pressable key={d} style={[s.seg, dir === d && s.segActive]}
@@ -1583,15 +1641,19 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
       return (<View key={d.id} style={[s.listCardCol, dueSoon && { borderColor: th.red }]}>
         <View style={s.listCardInner}>
           <View style={[s.dot, { backgroundColor: rem > 0 ? (d.direction === 'i_owe' ? th.red : th.green) : th.muted }]} />
-          <View style={{ flex: 1 }}>
-            <Text style={s.rowText}>{d.person} · {UNIT_LABEL[d.unit]}</Text>
-            <Text style={s.dim}>{DEBT_KIND_LABEL[d.kind ?? 'legacy']} · စုစုပေါင်း {formatKyat(d.principal)}
-              {d.dueDate ? ` · ဆပ်ရမည့်ရက် ${d.dueDate}` : ''}{d.note ? ` · ${d.note}` : ''}</Text>
-          </View>
-          <Text style={[s.rowText, { fontWeight: '700',
-            color: rem > 0 ? th.text : th.green2 }]}>
+          <Text style={[s.rowText, { flex: 1 }]} numberOfLines={1}>{d.person}</Text>
+          <Text numberOfLines={1} adjustsFontSizeToFit
+            style={[s.rowText, { fontWeight: '700',
+              color: rem > 0 ? (d.direction === 'i_owe' ? th.red : th.green2) : th.green2 }]}>
             {rem > 0 ? `ကျန် ${formatKyat(rem)}` : 'ပြီးပြီ ✓'}</Text>
         </View>
+        <CleanRow s={s} label="အမျိုးအစား"
+          value={DEBT_KIND_LABEL[d.kind ?? 'legacy']} />
+        <CleanRow s={s} label="လုပ်ငန်း" value={UNIT_LABEL[d.unit]} />
+        <CleanRow s={s} label="စုစုပေါင်း" value={formatKyat(d.principal)} />
+        {d.dueDate && <CleanRow s={s} label="ဆပ်ရမည့်ရက်" value={d.dueDate}
+          color={dueSoon ? th.red : undefined} />}
+        {d.note && <CleanRow s={s} label="မှတ်ချက်" value={d.note} wrap />}
         {dueSoon && <Text style={{ color: th.red }}>
           {d.dueDate !== null && d.dueDate < today ? 'ရက်ကျော်နေပြီ' : 'ဆပ်ရမည့်ရက် နီးပြီ'}</Text>}
         {topFor !== d.id && payFor !== d.id && (
@@ -1686,7 +1748,8 @@ function BudgetScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
       <Text style={s.dim}>အလိုလို မသိမ်းပါ — အတည်ပြုမှ သိမ်းမယ်။</Text>
       {suggestions.map((g) => (
         <View key={g.categoryId} style={s.listCardCol}>
-          <Text style={s.rowText}>{g.categoryName} — ပြီးခဲ့တဲ့လ {formatKyat(g.suggested)} ကျပ်</Text>
+          <Text style={[s.rowText, { fontWeight: '700' }]}>{g.categoryName}</Text>
+          <CleanRow s={s} label="ပြီးခဲ့တဲ့လ" value={formatKyat(g.suggested)} />
           <Pressable style={s.btn} onPress={async () => {
             await setCategoryBudget(g.categoryId, g.suggested); await reload();
           }}><Text style={s.btnText}>ဒီပမာဏ ဘတ်ဂျက် သိမ်းမည်</Text></Pressable>
@@ -1703,10 +1766,14 @@ function BudgetScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
           <View style={[s.barFill, { width: `${Math.min(100, r.pct)}%`,
             backgroundColor: r.over ? th.red : th.green }]} />
         </View>
-        <Text style={[s.dim, r.over && { color: th.red }]}>
-          သုံးပြီး {formatKyat(r.spent)} / ဘတ်ဂျက် {formatKyat(r.budget)}
-          {r.over ? ` — ${formatKyat(r.spent - r.budget)} ကျော်နေပြီ` :
-            ` — ${formatKyat(r.budget - r.spent)} ကျန်တယ်`}</Text>
+        <CleanRow s={s} label="သုံးပြီး" value={formatKyat(r.spent)}
+          color={r.over ? th.red : undefined} />
+        <CleanRow s={s} label="ဘတ်ဂျက်" value={formatKyat(r.budget)} />
+        {r.over
+          ? <CleanRow s={s} label="ကျော်နေပြီ"
+              value={formatKyat(r.spent - r.budget)} color={th.red} bold />
+          : <CleanRow s={s} label="ကျန်"
+              value={formatKyat(r.budget - r.spent)} color={th.green2} bold />}
       </View>))}
   </ScrollView>);
 }
@@ -1905,10 +1972,15 @@ function GoalsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
         </View>
         <View style={s.barTrack}><View style={[s.barFill,
           { width: `${pr.pct}%`, backgroundColor: th.green }]} /></View>
-        <Text style={s.dim}>စုပြီး {formatKyat(pr.saved)} / ပန်းတိုင် {formatKyat(g.target)}
-          {pr.done ? '' : ` · ${formatKyat(pr.remaining)} ကျန်`}
-          {g.deadline ? ` · နောက်ဆုံးရက် ${g.deadline}` : ''}{g.note ? ` · ${g.note}` : ''}</Text>
-        {log.map((c) => (<Text key={c.id} style={s.dim}>{c.date} · +{formatKyat(c.amount)}</Text>))}
+        <CleanRow s={s} label="စုပြီး" value={formatKyat(pr.saved)}
+          color={th.green2} />
+        <CleanRow s={s} label="ပန်းတိုင်" value={formatKyat(g.target)} />
+        {!pr.done && <CleanRow s={s} label="ကျန်"
+          value={formatKyat(pr.remaining)} bold />}
+        {g.deadline && <CleanRow s={s} label="နောက်ဆုံးရက်" value={g.deadline} />}
+        {g.note && <CleanRow s={s} label="မှတ်ချက်" value={g.note} wrap />}
+        {log.map((c) => (<CleanRow key={c.id} s={s} label={c.date}
+          value={`+${formatKyat(c.amount)}`} color={th.green2} />))}
         {addFor !== g.id
           ? <Pressable style={s.btn} onPress={() => { setAddFor(g.id); setAddText(''); }}>
               <Text style={s.btnText}>စုငွေ ထည့်မည်</Text></Pressable>
@@ -1962,6 +2034,11 @@ function makeStyles(th: Theme) {
       alignItems: 'center', paddingVertical: 8 },
     summaryRowBorder: { borderTopWidth: 1, borderTopColor: th.border },
     summaryNum: { fontSize: 20, fontWeight: '800' },
+    cleanRow: { flexDirection: 'row', justifyContent: 'space-between',
+      alignItems: 'center', gap: 12, paddingVertical: 4 },
+    cleanLabel: { color: th.text, fontSize: 15, flex: 1 },
+    cleanValue: { color: th.text, fontSize: 15, fontWeight: '600',
+      textAlign: 'right', flexShrink: 0 },
     bigNum: { fontSize: 34, fontWeight: '800', color: th.text },
     bigNum2: { fontSize: 28, fontWeight: '800', color: th.text },
     miniNum: { fontSize: 17, fontWeight: '700' },

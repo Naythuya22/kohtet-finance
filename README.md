@@ -163,3 +163,13 @@ backup confirmed, single-phone assumption, MMK only.
 - Home အသားတင် ပိုင်ဆိုင်မှု card is now one-line rows (အိတ်များ /
   ကုန်ပစ္စည်း / ရစရာ / ပေးစရာ shown negative red / အသားတင် total,
   no ကျပ် suffix, no wrap on phone). UI only, no schema/data change.
+
+## v0.5.9 (clean one-line rows everywhere)
+- Home လုပ်ငန်းအလိုက် အမြတ် cards show name + amount only; tap expands
+  ဝင်ငွေ / ကုန်ကျစရိတ် / အကြွေးဆပ် / ငွေလွဲ as one-line rows (tap again
+  collapses). Report လူ tab and လစဉ် month-end records, debt cards,
+  budget cards, goal cards, and the debt-type 'ဒီလို ဖြစ်မယ်' preview are
+  now clean one-line rows: label left, value right-aligned, no ကျပ် suffix,
+  no '·' mixed lines. Green income/positive, red expense/payable/negative
+  kept; amounts use numberOfLines=1 + adjustsFontSizeToFit. UI only, no
+  schema/data change.
