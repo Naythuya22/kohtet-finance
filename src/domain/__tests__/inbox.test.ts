@@ -8,11 +8,11 @@ const wallets: Wallet[] = [{ id: 1, ownerId: 'o', name: 'လက်ငွေ', ty
   openingBalance: 0, openingDate: '2026-12-01', archived: false, sort: 1, createdAt: 0 }];
 const cats: Category[] = [
   { id: 5, ownerId: 'o', name: 'ဆီဖိုး/ခရီး', kind: 'expense', icon: null, color: null,
-    budget: 0, archived: false, sort: 0, createdAt: 0 },
+    budget: 0, archived: false, sort: 0, createdAt: 0, nonExpense: null },
   { id: 6, ownerId: 'o', name: 'ဆိုင်ဝင်ငွေ', kind: 'income', icon: null, color: null,
-    budget: 0, archived: false, sort: 1, createdAt: 0 },
+    budget: 0, archived: false, sort: 1, createdAt: 0, nonExpense: null },
   { id: 7, ownerId: 'o', name: 'အခြားထွက်ငွေ', kind: 'expense', icon: null, color: null,
-    budget: 0, archived: false, sort: 2, createdAt: 0 }];
+    budget: 0, archived: false, sort: 2, createdAt: 0, nonExpense: null }];
 
 const good = JSON.stringify({ id: 'abc-1', kind: 'nyi-entry', version: 1,
   type: 'expense', unit: 'car', wallet: 'kpay', category: 'ဆီဖိုး/ခရီး',

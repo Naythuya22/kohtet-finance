@@ -1,6 +1,7 @@
 import {
   debtRemaining, goalProgress, monthSummary, netWorth, shiftMonth, timeYangon, unitProfits, walletBalance,
 } from './finance';
+import { noteGroups, SNAPSHOT_STALE_HOURS } from './insights';
 import type {
   Category, Debt, DebtPayment, Goal, GoalContribution, Transaction, Wallet,
 } from './types';
@@ -11,7 +12,9 @@ import type {
  * soft-deleted rows, archived wallets/goals, settled debts.
  * Money stays integer kyat; balances are derived, never stored.
  */
-export const SNAPSHOT_SCHEMA_VERSION = 1;
+/** v2 (v0.5.0): months carry expense/debtRepay/transfer/totalOut + byNote.
+ *  ညီ parser MUST read both v1 and v2 (v1: expense = totalOut, no split). */
+export const SNAPSHOT_SCHEMA_VERSION = 2;
 export const SNAPSHOT_FILE_NAME = 'finance-snapshot.json';
 
 export interface SnapshotData {
@@ -33,6 +36,9 @@ export function buildSnapshot(data: SnapshotData, opts: { exportedAt: string; to
     kind: 'nyi-bridge-snapshot',
     schemaVersion: SNAPSHOT_SCHEMA_VERSION,
     exportedAt: opts.exportedAt,
+    // ညီ: show snapshot age in every answer; past this, ask to open the app
+    // instead of alerting on stale numbers.
+    staleAfterHours: SNAPSHOT_STALE_HOURS,
     currency: 'MMK',
     totals: {
       walletsTotal: nw.walletsTotal,
@@ -45,13 +51,16 @@ export function buildSnapshot(data: SnapshotData, opts: { exportedAt: string; to
     })),
     categories: categories.filter((c) => !c.archived).map((c) => ({
       id: c.id, name: c.name, kind: c.kind, budget: c.budget,
+      nonExpense: c.nonExpense ?? null,
     })),
     months: [0, 1, 2].map((back) => {
       const month = shiftMonth(currentMonth, -back);
-      const s = monthSummary(txs, month);
+      const s = monthSummary(txs, month, 'all', categories);
       return {
-        month, income: s.income, expense: s.expense, fees: s.fees, net: s.net,
-        byUnit: unitProfits(txs, month),
+        month, income: s.income, expense: s.expense, debtRepay: s.debtRepay,
+        transfer: s.transfer, totalOut: s.totalOut, fees: s.fees, net: s.net,
+        byUnit: unitProfits(txs, month, categories),
+        byNote: noteGroups(txs, month, 'all', categories),
         byCategory: s.byCategory.map((r) => ({
           category: catName(r.categoryId), kind: r.kind, total: r.total,
         })),

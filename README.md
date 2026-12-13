@@ -41,3 +41,47 @@ npx expo lint
 ```
 Expo SDK 58 — read versioned docs before touching Expo APIs (AGENTS.md).
 Icon is a placeholder copied from koncar; replace `assets/icon.png`.
+
+## v0.5.0 (schema v5, snapshot v2)
+
+- P0: `listTransactions` pages through ALL rows (was silently capped at
+  1000); `aggregateMonth` SQL twin of `monthSummary`, cross-checked in
+  `src/data/__tests__/schema.test.ts` (real SQLite via node:sqlite,
+  v4 fixture -> v5, balance unchanged, 2500-row seed).
+- Categories carry `nonExpense` (`debtRepay` | `transfer` | null).
+  Migration backfills by name (အကြွေးဆပ် / ငွေလွဲ / အဆင်းပေး / လွှဲငွေ);
+  owner can re-flag in Settings → အမျိုးအစားများ. Summary split:
+  old expense = real expense (incl. fees) + debtRepay + transfer;
+  cash net and balances unchanged.
+- Snapshot schema v2: months have expense/debtRepay/transfer/totalOut
+  + byNote, categories carry nonExpense, top-level `staleAfterHours: 48`.
+  **ညီ parser must read BOTH v1 and v2** (v1 expense = totalOut, no
+  split/byNote) and show snapshot age; past 48h it must ask to open the
+  app instead of alerting on stale numbers. (ညီ tree not edited here.)
+- Note groups: payee first, else note before `·`, else no-note group.
+- Budget alerts 80/100%, dedupe per category+month+threshold, one
+  daily noti cap (3) across nightly+weekly+budget. Budget suggestion =
+  last month's real spend, saved only on confirm.
+- Weekly Sun 21:00 (toggle `weekly_on`) replaces nightly that day;
+  stale slot says "open the app" instead of dressing old numbers.
+- Month-end freeze (`month_snapshots`, insert-only) captured on first
+  open of a new month; backfill >7 days after month-end = estimated;
+  later backdated edits show as edited-after-freeze, freeze unchanged.
+- Business date is always Yangon (UTC+6:30) regardless of phone tz.
+- Restore warns with the backup date and flags backups older than the
+  current newest entry (numbers go backwards; re-import risk).
+
+## v0.5.1 Koncar import — decisions encoded, NOT built yet
+
+Decided (PLAN-2026-12-13): import gross freight income only
+(category ကုန်ကားငွေ, `source='koncar'`, `sourceRef`=trip id, unique
+index blocks double import), expenses stay manual in Finance (no
+double-count), preview before import, reconciliation row Koncar trip
+expenses vs Finance car expenses. Koncar v0.5.3 phone test first.
+Still open before building (MISSED-REQUIREMENTS 1-5): income date =
+trip-end vs cash-received date (driver holds cash until home),
+driver advance (ပေးငွေ) must not double-count as income on return,
+edited trips after export (trip version / correction import),
+undo-import + soft-deleted sourceRef reuse, partial handover =
+receivable. Also: delete export file after import, keystore off-laptop
+backup confirmed, single-phone assumption, MMK only.

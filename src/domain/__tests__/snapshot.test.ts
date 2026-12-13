@@ -8,7 +8,7 @@ const wallet = (id: number, opening = 0, archived = false): Wallet => ({
   openingBalance: opening, openingDate: '2026-12-01', archived, sort: 0, createdAt: 0 });
 const cat = (id: number, name: string, kind: 'income' | 'expense'): Category => ({
   id, ownerId: 'owner-secret-id', name, kind, icon: null, color: null, budget: 0,
-  archived: false, sort: 0, createdAt: 0 });
+  archived: false, sort: 0, createdAt: 0, nonExpense: null });
 const tx = (p: Partial<Transaction>): Transaction => ({
   id: 1, ownerId: 'owner-secret-id', type: 'expense', amount: 1000, walletId: 1,
   toWalletId: null, categoryId: 2, fee: 0, unit: 'personal', date: '2026-12-11',

@@ -9,10 +9,26 @@ export interface Wallet {
   currency: string; openingBalance: number; openingDate: string;
   archived: boolean; sort: number; createdAt: number;
 }
+/** v0.5.0: expense-kind categories that are not real spending. */
+export type NonExpenseKind = 'debtRepay' | 'transfer';
 export interface Category {
   id: number; ownerId: string; name: string; kind: CategoryKind;
   icon: string | null; color: string | null; budget: number; archived: boolean;
   sort: number; createdAt: number;
+  nonExpense: NonExpenseKind | null;
+}
+/** Name-based default used by the v5 migration + old-backup restore. */
+export function defaultNonExpense(name: string): NonExpenseKind | null {
+  const n = name.trim();
+  if (n === 'အကြွေးဆပ်') return 'debtRepay';
+  if (n === 'ငွေလွဲ' || n === 'အဆင်းပေး' || n === 'လွှဲငွေ') return 'transfer';
+  return null;
+}
+/** Frozen month-end record (schema v5 month_snapshots). */
+export interface MonthSnapshot {
+  month: string; income: number; expense: number; debtRepay: number;
+  transfer: number; fees: number; net: number; netWorth: number;
+  frozenAt: number; estimated: boolean;
 }
 export interface Transaction {
   id: number; ownerId: string; type: TxType; amount: number;

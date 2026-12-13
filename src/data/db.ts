@@ -1,7 +1,9 @@
 import * as SQLite from 'expo-sqlite';
-import { DEFAULT_OWNER_ID, type Category, type Debt, type DebtPayment, type Goal, type GoalContribution, type Recurring, type Transaction, type Wallet } from '../domain/types';
+import { collectPages } from '../domain/pagination';
+import type { Category, Debt, DebtPayment, Goal, GoalContribution, MonthSnapshot, NonExpenseKind, Recurring, Transaction, UnitFilter, Wallet } from '../domain/types';
+import { migrate, MONTH_AGGREGATE_SQL, SCHEMA_VERSION } from './schema';
 
-export const SCHEMA_VERSION = 4;
+export { SCHEMA_VERSION };
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
 export async function getDb(): Promise<SQLite.SQLiteDatabase> {
@@ -14,76 +16,6 @@ export async function getDb(): Promise<SQLite.SQLiteDatabase> {
   return dbPromise;
 }
 
-async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
-  await db.execAsync(`
-    CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
-    CREATE TABLE IF NOT EXISTS wallets (
-      id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL DEFAULT '${DEFAULT_OWNER_ID}',
-      name TEXT NOT NULL, type TEXT NOT NULL, currency TEXT NOT NULL DEFAULT 'MMK',
-      opening_balance INTEGER NOT NULL DEFAULT 0, opening_date TEXT NOT NULL,
-      archived INTEGER NOT NULL DEFAULT 0, sort INTEGER NOT NULL DEFAULT 0,
-      created_at INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS categories (
-      id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL DEFAULT '${DEFAULT_OWNER_ID}',
-      name TEXT NOT NULL, kind TEXT NOT NULL, icon TEXT, color TEXT, budget INTEGER NOT NULL DEFAULT 0,
-      archived INTEGER NOT NULL DEFAULT 0, sort INTEGER NOT NULL DEFAULT 0,
-      created_at INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS transactions (
-      id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL DEFAULT '${DEFAULT_OWNER_ID}',
-      type TEXT NOT NULL, amount INTEGER NOT NULL CHECK (amount > 0),
-      wallet_id INTEGER NOT NULL REFERENCES wallets(id),
-      to_wallet_id INTEGER REFERENCES wallets(id),
-      category_id INTEGER REFERENCES categories(id),
-      fee INTEGER NOT NULL DEFAULT 0, unit TEXT NOT NULL DEFAULT 'personal', date TEXT NOT NULL,
-      note TEXT, payee TEXT, photo TEXT,
-      source TEXT NOT NULL DEFAULT 'manual', source_ref TEXT,
-      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER);
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_tx_source_ref ON transactions(source_ref)
-      WHERE source_ref IS NOT NULL AND deleted_at IS NULL;
-    CREATE INDEX IF NOT EXISTS idx_tx_date ON transactions(date);
-    CREATE INDEX IF NOT EXISTS idx_tx_wallet ON transactions(wallet_id, date);
-    -- Stage 2 room (created now, unused): debts with interest column ready.
-    CREATE TABLE IF NOT EXISTS debts (
-      id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL DEFAULT '${DEFAULT_OWNER_ID}',
-      person TEXT NOT NULL, direction TEXT NOT NULL, principal INTEGER NOT NULL,
-      interest_rate_bp INTEGER NOT NULL DEFAULT 0, opened_date TEXT NOT NULL,
-      due_date TEXT, note TEXT, archived INTEGER NOT NULL DEFAULT 0,
-      created_at INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS debt_payments (
-      id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL DEFAULT '${DEFAULT_OWNER_ID}',
-      debt_id INTEGER NOT NULL REFERENCES debts(id), transaction_id INTEGER,
-      amount INTEGER NOT NULL, date TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS recurring (
-      id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL DEFAULT '${DEFAULT_OWNER_ID}',
-      type TEXT NOT NULL, amount INTEGER NOT NULL CHECK (amount > 0),
-      category_id INTEGER NOT NULL REFERENCES categories(id),
-      wallet_id INTEGER NOT NULL REFERENCES wallets(id),
-      unit TEXT NOT NULL DEFAULT 'personal', day_of_month INTEGER NOT NULL,
-      note TEXT, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS goals (
-      id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL DEFAULT '${DEFAULT_OWNER_ID}',
-      name TEXT NOT NULL, target INTEGER NOT NULL CHECK (target > 0),
-      deadline TEXT, note TEXT, archived INTEGER NOT NULL DEFAULT 0,
-      created_at INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS goal_contributions (
-      id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL DEFAULT '${DEFAULT_OWNER_ID}',
-      goal_id INTEGER NOT NULL REFERENCES goals(id),
-      amount INTEGER NOT NULL CHECK (amount > 0), date TEXT NOT NULL, note TEXT,
-      created_at INTEGER NOT NULL);
-  `);
-  // v2: business unit + category budget (existing v0.1.0 installs)
-  const txCols = await db.getAllAsync<Row>('PRAGMA table_info(transactions)');
-  if (!txCols.some((c) => c.name === 'unit'))
-    await db.execAsync("ALTER TABLE transactions ADD COLUMN unit TEXT NOT NULL DEFAULT 'personal'");
-  const catCols = await db.getAllAsync<Row>('PRAGMA table_info(categories)');
-  if (!catCols.some((c) => c.name === 'budget'))
-    await db.execAsync('ALTER TABLE categories ADD COLUMN budget INTEGER NOT NULL DEFAULT 0');
-  const debtCols = await db.getAllAsync<Row>('PRAGMA table_info(debts)');
-  if (!debtCols.some((c) => c.name === 'unit'))
-    await db.execAsync("ALTER TABLE debts ADD COLUMN unit TEXT NOT NULL DEFAULT 'personal'");
-  await db.runAsync("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", String(SCHEMA_VERSION));
-}
-
 type Row = Record<string, unknown>;
 const toWallet = (r: Row): Wallet => ({ id: r.id as number, ownerId: r.owner_id as string,
   name: r.name as string, type: r.type as Wallet['type'], currency: r.currency as string,
@@ -92,7 +24,9 @@ const toWallet = (r: Row): Wallet => ({ id: r.id as number, ownerId: r.owner_id 
 const toCategory = (r: Row): Category => ({ id: r.id as number, ownerId: r.owner_id as string,
   name: r.name as string, kind: r.kind as Category['kind'], icon: r.icon as string | null,
   color: r.color as string | null, budget: (r.budget as number) ?? 0, archived: !!r.archived, sort: r.sort as number,
-  createdAt: r.created_at as number });
+  createdAt: r.created_at as number,
+  nonExpense: r.non_expense === 'debt_repay' ? 'debtRepay'
+    : r.non_expense === 'transfer' ? 'transfer' : null });
 const toTx = (r: Row): Transaction => ({ id: r.id as number, ownerId: r.owner_id as string,
   type: r.type as Transaction['type'], amount: r.amount as number,
   walletId: r.wallet_id as number, toWalletId: r.to_wallet_id as number | null,
@@ -111,10 +45,28 @@ export async function listCategories(): Promise<Category[]> {
   const db = await getDb();
   return (await db.getAllAsync<Row>('SELECT * FROM categories ORDER BY sort,id')).map(toCategory);
 }
-export async function listTransactions(limit = 1000): Promise<Transaction[]> {
+/** ALL live transactions, paged — no silent 1000-row truncation (P0, v0.5.0). */
+export async function listTransactions(): Promise<Transaction[]> {
   const db = await getDb();
-  return (await db.getAllAsync<Row>(
-    'SELECT * FROM transactions WHERE deleted_at IS NULL ORDER BY date DESC,id DESC LIMIT ?', limit)).map(toTx);
+  return collectPages(async (limit, offset) =>
+    (await db.getAllAsync<Row>(
+      'SELECT * FROM transactions WHERE deleted_at IS NULL ORDER BY date DESC,id DESC LIMIT ? OFFSET ?',
+      limit, offset)).map(toTx));
+}
+export interface MonthAggregate { income: number; expense: number; debtRepay: number;
+  transfer: number; fees: number; totalOut: number; net: number; count: number }
+/** SQL aggregate twin of domain monthSummary (cross-checked in tests). */
+export async function aggregateMonth(month: string,
+  unit: UnitFilter = 'all'): Promise<MonthAggregate> {
+  const db = await getDb();
+  const r = await db.getFirstAsync<Row>(MONTH_AGGREGATE_SQL, month, unit, unit);
+  const income = (r?.income as number) ?? 0;
+  const expense = (r?.expense as number) ?? 0;
+  const debtRepay = (r?.debt_repay as number) ?? 0;
+  const transfer = (r?.transfer as number) ?? 0;
+  const totalOut = expense + debtRepay + transfer;
+  return { income, expense, debtRepay, transfer, fees: (r?.fees as number) ?? 0,
+    totalOut, net: income - totalOut, count: (r?.tx_count as number) ?? 0 };
 }
 export async function addWallet(w: Omit<Wallet, 'id' | 'createdAt'>): Promise<number> {
   const db = await getDb();
@@ -126,8 +78,9 @@ export async function addWallet(w: Omit<Wallet, 'id' | 'createdAt'>): Promise<nu
 export async function addCategory(c: Omit<Category, 'id' | 'createdAt'>): Promise<number> {
   const db = await getDb();
   const r = await db.runAsync(
-    'INSERT INTO categories(owner_id,name,kind,icon,color,budget,archived,sort,created_at) VALUES(?,?,?,?,?,?,?,?,?)',
-    c.ownerId, c.name, c.kind, c.icon, c.color, c.budget ?? 0, c.archived ? 1 : 0, c.sort, Date.now());
+    'INSERT INTO categories(owner_id,name,kind,icon,color,budget,archived,sort,created_at,non_expense) VALUES(?,?,?,?,?,?,?,?,?,?)',
+    c.ownerId, c.name, c.kind, c.icon, c.color, c.budget ?? 0, c.archived ? 1 : 0, c.sort, Date.now(),
+    c.nonExpense === 'debtRepay' ? 'debt_repay' : c.nonExpense === 'transfer' ? 'transfer' : null);
   return r.lastInsertRowId;
 }
 export async function archiveWallet(id: number): Promise<void> {
@@ -164,25 +117,28 @@ export async function setMeta(key: string, value: string): Promise<void> {
 }
 export interface ExportData { wallets: Wallet[]; categories: Category[];
   transactions: Transaction[]; debts: Debt[]; debtPayments: DebtPayment[];
-  recurring: Recurring[]; goals: Goal[]; goalContributions: GoalContribution[] }
+  recurring: Recurring[]; goals: Goal[]; goalContributions: GoalContribution[];
+  monthSnapshots: MonthSnapshot[] }
 export async function exportAll(): Promise<ExportData> {
   const db = await getDb();
   const txs = (await db.getAllAsync<Row>('SELECT * FROM transactions ORDER BY id')).map(toTx);
   return { wallets: await listWallets(), categories: await listCategories(),
     transactions: txs, debts: await listDebts(),
     debtPayments: await listDebtPayments(), recurring: await listRecurring(),
-    goals: await listGoals(), goalContributions: await listGoalContributions() };
+    goals: await listGoals(), goalContributions: await listGoalContributions(),
+    monthSnapshots: await listMonthSnapshots() };
 }
 export async function replaceAll(data: Partial<ExportData> & Pick<ExportData,'wallets'|'categories'|'transactions'>): Promise<void> {
   const db = await getDb();
   await db.withTransactionAsync(async () => {
-    await db.execAsync('DELETE FROM goal_contributions; DELETE FROM goals; DELETE FROM debt_payments; DELETE FROM debts; DELETE FROM recurring; DELETE FROM transactions; DELETE FROM categories; DELETE FROM wallets;');
+    await db.execAsync('DELETE FROM month_snapshots; DELETE FROM goal_contributions; DELETE FROM goals; DELETE FROM debt_payments; DELETE FROM debts; DELETE FROM recurring; DELETE FROM transactions; DELETE FROM categories; DELETE FROM wallets;');
     for (const w of data.wallets) await db.runAsync(
       'INSERT INTO wallets(id,owner_id,name,type,currency,opening_balance,opening_date,archived,sort,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
       w.id, w.ownerId, w.name, w.type, w.currency, w.openingBalance, w.openingDate, w.archived ? 1 : 0, w.sort, w.createdAt);
     for (const c of data.categories) await db.runAsync(
-      'INSERT INTO categories(id,owner_id,name,kind,icon,color,budget,archived,sort,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
-      c.id, c.ownerId, c.name, c.kind, c.icon, c.color, c.budget ?? 0, c.archived ? 1 : 0, c.sort, c.createdAt);
+      'INSERT INTO categories(id,owner_id,name,kind,icon,color,budget,archived,sort,created_at,non_expense) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+      c.id, c.ownerId, c.name, c.kind, c.icon, c.color, c.budget ?? 0, c.archived ? 1 : 0, c.sort, c.createdAt,
+      c.nonExpense === 'debtRepay' ? 'debt_repay' : c.nonExpense === 'transfer' ? 'transfer' : null);
     for (const t of data.transactions) await db.runAsync(
       `INSERT INTO transactions(id,owner_id,type,amount,wallet_id,to_wallet_id,category_id,fee,unit,date,note,payee,photo,source,source_ref,created_at,updated_at,deleted_at)
        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -209,6 +165,11 @@ export async function replaceAll(data: Partial<ExportData> & Pick<ExportData,'wa
       `INSERT INTO goal_contributions(id,owner_id,goal_id,amount,date,note,created_at)
        VALUES(?,?,?,?,?,?,?)`,
       c.id, c.ownerId, c.goalId, c.amount, c.date, c.note, c.createdAt);
+    for (const ms of data.monthSnapshots ?? []) await db.runAsync(
+      `INSERT INTO month_snapshots(month,income,expense,debt_repay,transfer,fees,net,net_worth,frozen_at,estimated)
+       VALUES(?,?,?,?,?,?,?,?,?,?)`,
+      ms.month, ms.income, ms.expense, ms.debtRepay, ms.transfer, ms.fees, ms.net,
+      ms.netWorth, ms.frozenAt, ms.estimated ? 1 : 0);
   });
 }
 
@@ -319,4 +280,35 @@ export async function addGoalContribution(c: Omit<GoalContribution, 'id' | 'crea
     'INSERT INTO goal_contributions(owner_id,goal_id,amount,date,note,created_at) VALUES(?,?,?,?,?,?)',
     c.ownerId, c.goalId, c.amount, c.date, c.note, Date.now());
   return r.lastInsertRowId;
+}
+
+export async function setCategoryNonExpense(id: number,
+  flag: NonExpenseKind | null): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('UPDATE categories SET non_expense=? WHERE id=?',
+    flag === 'debtRepay' ? 'debt_repay' : flag === 'transfer' ? 'transfer' : null, id);
+}
+const toMonthSnapshot = (r: Row): MonthSnapshot => ({ month: r.month as string,
+  income: r.income as number, expense: r.expense as number,
+  debtRepay: (r.debt_repay as number) ?? 0, transfer: (r.transfer as number) ?? 0,
+  fees: (r.fees as number) ?? 0, net: r.net as number,
+  netWorth: (r.net_worth as number) ?? 0, frozenAt: r.frozen_at as number,
+  estimated: !!r.estimated });
+export async function listMonthSnapshots(): Promise<MonthSnapshot[]> {
+  const db = await getDb();
+  return (await db.getAllAsync<Row>(
+    'SELECT * FROM month_snapshots ORDER BY month')).map(toMonthSnapshot);
+}
+/** Insert-only: an existing freeze is never overwritten. */
+export async function insertMonthSnapshots(rows: MonthSnapshot[]): Promise<number> {
+  const db = await getDb(); let inserted = 0;
+  for (const ms of rows) {
+    const r = await db.runAsync(
+      `INSERT OR IGNORE INTO month_snapshots(month,income,expense,debt_repay,transfer,fees,net,net_worth,frozen_at,estimated)
+       VALUES(?,?,?,?,?,?,?,?,?,?)`,
+      ms.month, ms.income, ms.expense, ms.debtRepay, ms.transfer, ms.fees, ms.net,
+      ms.netWorth, ms.frozenAt, ms.estimated ? 1 : 0);
+    inserted += r.changes;
+  }
+  return inserted;
 }

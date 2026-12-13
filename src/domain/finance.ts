@@ -18,23 +18,46 @@ export function walletBalance(wallet: Wallet, txs: Transaction[]): number {
 }
 
 export interface MonthSummary {
-  month: string; income: number; expense: number; fees: number; net: number;
+  month: string; income: number;
+  /** Real spending only (incl. transfer fees). v0.5.0 split. */
+  expense: number;
+  /** Expense-kind rows in debt-repay categories — not spending. */
+  debtRepay: number;
+  /** Expense-kind rows in transfer categories — not spending. */
+  transfer: number;
+  fees: number;
+  /** Old (pre-v0.5.0) expense = expense + debtRepay + transfer. */
+  totalOut: number;
+  net: number;
   byCategory: { categoryId: number | null; kind: 'income' | 'expense'; total: number }[];
 }
-/** Transfers excluded (fee counts as expense). Groups by business date. */
-export function monthSummary(txs: Transaction[], month: string, unit: UnitFilter = 'all'): MonthSummary {
-  let income = 0, expense = 0, fees = 0;
+/**
+ * Transfers (type) excluded, fee counts as real expense. Expense-kind rows
+ * whose category is flagged nonExpense split into debtRepay/transfer.
+ * Without cats every expense row is real (pre-v0.5.0 behaviour, totalOut=expense).
+ * Cash net is unchanged by the split: income - totalOut.
+ */
+export function monthSummary(txs: Transaction[], month: string, unit: UnitFilter = 'all',
+  cats: Category[] = []): MonthSummary {
+  let income = 0, expense = 0, debtRepay = 0, transfer = 0, fees = 0;
+  const flag = new Map(cats.map((c) => [c.id, c.nonExpense ?? null]));
   const map = new Map<string, { categoryId: number | null; kind: 'income' | 'expense'; total: number }>();
   for (const t of txs) {
     if (!live(t) || !t.date.startsWith(month)) continue;
     if (unit !== 'all' && (t.unit ?? 'personal') !== unit) continue;
     if (t.type === 'transfer') { fees += t.fee; continue; }
-    if (t.type === 'income') income += t.amount; else expense += t.amount;
+    if (t.type === 'income') income += t.amount;
+    else if (t.categoryId !== null && flag.get(t.categoryId) === 'debtRepay') debtRepay += t.amount;
+    else if (t.categoryId !== null && flag.get(t.categoryId) === 'transfer') transfer += t.amount;
+    else expense += t.amount;
     const key = `${t.type}:${t.categoryId ?? 'none'}`;
     const row = map.get(key) ?? { categoryId: t.categoryId, kind: t.type, total: 0 };
     row.total += t.amount; map.set(key, row);
   }
-  return { month, income, expense: expense + fees, fees, net: income - expense - fees,
+  const realExpense = expense + fees;
+  const totalOut = realExpense + debtRepay + transfer;
+  return { month, income, expense: realExpense, debtRepay, transfer, fees, totalOut,
+    net: income - totalOut,
     byCategory: [...map.values()].sort((a, b) => b.total - a.total) };
 }
 
@@ -58,9 +81,14 @@ export function findDuplicate(txs: Transaction[], cand: Partial<Transaction>, no
     Math.abs(now - t.createdAt) < 120000) ?? null;
 }
 export function todayYangon(now = new Date()): string {
-  // Asia/Yangon = UTC+6:30, no DST.
-  const t = new Date(now.getTime() + (6.5 * 60 + now.getTimezoneOffset()) * 60000);
+  // Business date is always Asia/Yangon (UTC+6:30, no DST), whatever the
+  // phone timezone is: shift epoch by +6:30 and read UTC fields.
+  const t = new Date(now.getTime() + 6.5 * 3600_000);
   return t.toISOString().slice(0, 10);
+}
+/** Yangon weekday (0=Sun) for a YYYY-MM-DD business date. */
+export function yangonWeekday(date: string): number {
+  return new Date(`${date}T00:00:00Z`).getUTCDay();
 }
 
 export function prevMonth(month: string): string {
@@ -72,11 +100,14 @@ export function shiftMonth(month: string, delta: number): string {
   const [y, m] = month.split('-').map(Number);
   return new Date(Date.UTC(y, m - 1 + delta, 1)).toISOString().slice(0, 7);
 }
-export interface UnitProfit { unit: Unit; income: number; expense: number; net: number }
-export function unitProfits(txs: Transaction[], month: string): UnitProfit[] {
+export interface UnitProfit { unit: Unit; income: number; expense: number;
+  debtRepay: number; transfer: number; totalOut: number; net: number }
+export function unitProfits(txs: Transaction[], month: string,
+  cats: Category[] = []): UnitProfit[] {
   return (['shop', 'car', 'personal'] as Unit[]).map((unit) => {
-    const s = monthSummary(txs, month, unit);
-    return { unit, income: s.income, expense: s.expense, net: s.net };
+    const s = monthSummary(txs, month, unit, cats);
+    return { unit, income: s.income, expense: s.expense, debtRepay: s.debtRepay,
+      transfer: s.transfer, totalOut: s.totalOut, net: s.net };
   });
 }
 export interface CategoryCompare {
@@ -85,9 +116,12 @@ export interface CategoryCompare {
 }
 export function compareCategories(txs: Transaction[], cats: Category[], month: string,
   kind: 'income' | 'expense', unit: UnitFilter = 'all'): CategoryCompare[] {
-  const cur = monthSummary(txs, month, unit).byCategory.filter((r) => r.kind === kind);
-  const prev = new Map(monthSummary(txs, prevMonth(month), unit).byCategory
-    .filter((r) => r.kind === kind).map((r) => [r.categoryId, r.total]));
+  const nonExp = new Set(cats.filter((c) => c.nonExpense).map((c) => c.id));
+  const keep = (r: { categoryId: number | null; kind: string }) =>
+    r.kind === kind && !(kind === 'expense' && r.categoryId !== null && nonExp.has(r.categoryId));
+  const cur = monthSummary(txs, month, unit, cats).byCategory.filter(keep);
+  const prev = new Map(monthSummary(txs, prevMonth(month), unit, cats).byCategory
+    .filter(keep).map((r) => [r.categoryId, r.total]));
   return cur.map((r) => {
     const p = prev.get(r.categoryId) ?? 0;
     const budget = cats.find((c) => c.id === r.categoryId)?.budget ?? 0;
@@ -100,35 +134,43 @@ export interface Weakness { categoryId: number | null; total: number; prev: numb
 /** Honest simple rule: expense category up >20% vs prev month while income grew <=5%. */
 export function weaknesses(txs: Transaction[], cats: Category[], month: string,
   unit: UnitFilter = 'all'): Weakness[] {
-  const cur = monthSummary(txs, month, unit);
-  const prev = monthSummary(txs, prevMonth(month), unit);
+  const cur = monthSummary(txs, month, unit, cats);
+  const prev = monthSummary(txs, prevMonth(month), unit, cats);
   if (prev.income > 0 && cur.income > prev.income * 1.05) return [];
   return compareCategories(txs, cats, month, 'expense', unit)
     .filter((r): r is CategoryCompare & { pct: number } => r.pct !== null && r.pct > 20 && r.prev > 0)
     .map((r) => ({ categoryId: r.categoryId, total: r.total, prev: r.prev, pct: r.pct }))
     .sort((a, b) => b.pct - a.pct);
 }
-export function dailyTotals(txs: Transaction[], month: string, unit: UnitFilter = 'all'):
-  Map<string, { income: number; expense: number; net: number }> {
-  const map = new Map<string, { income: number; expense: number; net: number }>();
+export interface DailyTotal { income: number; expense: number; debtRepay: number;
+  transfer: number; net: number }
+export function dailyTotals(txs: Transaction[], month: string, unit: UnitFilter = 'all',
+  cats: Category[] = []): Map<string, DailyTotal> {
+  const flag = new Map(cats.map((c) => [c.id, c.nonExpense ?? null]));
+  const map = new Map<string, DailyTotal>();
   for (const t of txs) {
     if (!live(t) || !t.date.startsWith(month)) continue;
     if (unit !== 'all' && (t.unit ?? 'personal') !== unit) continue;
-    const row = map.get(t.date) ?? { income: 0, expense: 0, net: 0 };
+    const row = map.get(t.date) ?? { income: 0, expense: 0, debtRepay: 0, transfer: 0, net: 0 };
     if (t.type === 'income') row.income += t.amount;
-    else if (t.type === 'expense') row.expense += t.amount;
-    else row.expense += t.fee;
-    row.net = row.income - row.expense;
+    else if (t.type === 'transfer') row.expense += t.fee;
+    else if (t.categoryId !== null && flag.get(t.categoryId) === 'debtRepay') row.debtRepay += t.amount;
+    else if (t.categoryId !== null && flag.get(t.categoryId) === 'transfer') row.transfer += t.amount;
+    else row.expense += t.amount;
+    row.net = row.income - row.expense - row.debtRepay - row.transfer;
     map.set(t.date, row);
   }
   return map;
 }
+export interface MonthSeriesRow { month: string; income: number; expense: number;
+  debtRepay: number; transfer: number; totalOut: number; net: number }
 export function monthlySeries(txs: Transaction[], endMonth: string, count = 6,
-  unit: UnitFilter = 'all'): { month: string; income: number; expense: number; net: number }[] {
+  unit: UnitFilter = 'all', cats: Category[] = []): MonthSeriesRow[] {
   return Array.from({ length: count }, (_, i) => {
     const month = shiftMonth(endMonth, i - count + 1);
-    const s = monthSummary(txs, month, unit);
-    return { month, income: s.income, expense: s.expense, net: s.net };
+    const s = monthSummary(txs, month, unit, cats);
+    return { month, income: s.income, expense: s.expense, debtRepay: s.debtRepay,
+      transfer: s.transfer, totalOut: s.totalOut, net: s.net };
   });
 }
 
@@ -157,9 +199,9 @@ export function debtTotals(debts: Debt[], payments: DebtPayment[], txs: Transact
 export interface BudgetRow { categoryId: number; spent: number; budget: number;
   pct: number; over: boolean }
 export function budgetRows(txs: Transaction[], cats: Category[], month: string): BudgetRow[] {
-  const spent = new Map(monthSummary(txs, month).byCategory
+  const spent = new Map(monthSummary(txs, month, 'all', cats).byCategory
     .filter((r) => r.kind === 'expense').map((r) => [r.categoryId, r.total]));
-  return cats.filter((c) => !c.archived && c.kind === 'expense' && c.budget > 0)
+  return cats.filter((c) => !c.archived && c.kind === 'expense' && !c.nonExpense && c.budget > 0)
     .map((c) => { const s = spent.get(c.id) ?? 0;
       return { categoryId: c.id, spent: s, budget: c.budget,
         pct: Math.round((s / c.budget) * 100), over: s > c.budget }; })
@@ -253,9 +295,11 @@ export interface MonthInsight { net: number; income: number; expense: number;
   dailyAvgExpense: number; projectedExpense: number; projectedNet: number }
 /** Daily average over elapsed days; projection scales expense to full month. */
 export function monthInsight(txs: Transaction[], month: string, today: string,
-  unit: UnitFilter = 'all'): MonthInsight {
-  const s = monthSummary(txs, month, unit);
-  const top = s.byCategory.find((r) => r.kind === 'expense');
+  unit: UnitFilter = 'all', cats: Category[] = []): MonthInsight {
+  const s = monthSummary(txs, month, unit, cats);
+  const nonExp = new Set(cats.filter((c) => c.nonExpense).map((c) => c.id));
+  const top = s.byCategory.find((r) => r.kind === 'expense' &&
+    !(r.categoryId !== null && nonExp.has(r.categoryId)));
   const daysInMonth = Number(monthEnd(month).slice(8, 10));
   const elapsed = month < today.slice(0, 7) ? daysInMonth
     : month > today.slice(0, 7) ? 0 : Number(today.slice(8, 10));
@@ -263,7 +307,8 @@ export function monthInsight(txs: Transaction[], month: string, today: string,
   const projectedExpense = elapsed > 0 ? Math.round((s.expense / elapsed) * daysInMonth) : 0;
   return { net: s.net, income: s.income, expense: s.expense,
     topExpenseCategoryId: top?.categoryId ?? null, topExpenseTotal: top?.total ?? 0,
-    dailyAvgExpense, projectedExpense, projectedNet: s.income - projectedExpense };
+    dailyAvgExpense, projectedExpense,
+    projectedNet: s.income - projectedExpense - s.debtRepay - s.transfer };
 }
 const csvCell = (v: string | number | null | undefined) =>
   `"${String(v ?? '').replace(/"/g, '""')}"`;
@@ -279,18 +324,24 @@ export function buildCsv(txs: Transaction[], wallets: Wallet[], cats: Category[]
   return '\ufeff' + [head.map(csvCell).join(','), ...rows].join('\r\n') + '\r\n';
 }
 
-export interface DaySummary { date: string; income: number; expense: number; net: number; count: number }
-/** Stage 4.4: one day's totals (transfers excluded, fee counts as expense). */
-export function daySummary(txs: Transaction[], date: string): DaySummary {
-  let income = 0, expense = 0, count = 0;
+export interface DaySummary { date: string; income: number; expense: number;
+  debtRepay: number; transfer: number; totalOut: number; net: number; count: number }
+/** One day's totals, v0.5.0 split (expense = real + transfer fees). */
+export function daySummary(txs: Transaction[], date: string, cats: Category[] = []): DaySummary {
+  const flag = new Map(cats.map((c) => [c.id, c.nonExpense ?? null]));
+  let income = 0, expense = 0, debtRepay = 0, transfer = 0, count = 0;
   for (const t of txs) {
     if (!live(t) || t.date !== date) continue;
     count++;
     if (t.type === 'income') income += t.amount;
-    else if (t.type === 'expense') expense += t.amount;
-    else expense += t.fee;
+    else if (t.type === 'transfer') expense += t.fee;
+    else if (t.categoryId !== null && flag.get(t.categoryId) === 'debtRepay') debtRepay += t.amount;
+    else if (t.categoryId !== null && flag.get(t.categoryId) === 'transfer') transfer += t.amount;
+    else expense += t.amount;
   }
-  return { date, income, expense, net: income - expense, count };
+  const totalOut = expense + debtRepay + transfer;
+  return { date, income, expense, debtRepay, transfer, totalOut,
+    net: income - totalOut, count };
 }
 
 /** Accept YYYY-MM-DD or YYYY/MM/DD (owner typed 2027/04/22); null if not a real date. */

@@ -13,7 +13,8 @@ import {
   addCategory, addDebt, addDebtPayment, addGoal, addGoalContribution, addRecurring, addTransaction, addWallet,
   archiveCategory, archiveDebt, archiveGoal, archiveWallet, deleteRecurring,
   getMeta, listCategories, listDebtPayments, listDebts, listRecurring, listSourceRefs,
-  listGoalContributions, listGoals, listTransactions, listWallets, setCategoryBudget, setMeta, setRecurringActive,
+  insertMonthSnapshots, listGoalContributions, listGoals, listMonthSnapshots, listTransactions, listWallets,
+  setCategoryBudget, setCategoryNonExpense, setMeta, setRecurringActive,
   softDeleteTransaction, undoDeleteTransaction,
 } from './src/data/db';
 import {
@@ -29,7 +30,11 @@ import {
   type Goal, type GoalContribution, type Recurring, type Transaction, type TxType, type Unit, type UnitFilter, type Wallet,
 } from './src/domain/types';
 import { hasPin, setPin, tryBiometric, verifyPin } from './src/services/auth';
-import { exportBackupFile, importBackupJson, maybeDailySnapshot } from './src/services/backup';
+import { exportBackupFile, importBackupJson, maybeDailySnapshot, parseBackup } from './src/services/backup';
+import {
+  budgetSuggestions, monthEndRows, noteGroups, planFreezeCapture, restoreInfo, snapshotAge,
+} from './src/domain/insights';
+import { defaultNonExpense, type MonthSnapshot } from './src/domain/types';
 import {
   bridgeDirLabel, deleteBridgeInboxFile, exportSnapshotToBridge, getBridgeState,
   pickBridgeDirectory, readBridgeInbox, scheduleBridgeAutoExport, setBridgeAuto,
@@ -37,7 +42,7 @@ import {
 } from './src/services/bridge';
 import { inboxSourceRef, parseDeleteJson, parseInboxJson, resolveDeleteRequest, resolveInboxEntry } from './src/domain/inbox';
 import { checkForUpdate } from './src/services/updater';
-import { cancelNightlySummary, scheduleNightlySummary } from './src/services/nightly';
+import { cancelNightlySummary, checkBudgetAlerts, scheduleNightlySummary } from './src/services/nightly';
 import { downloadAndInstall } from './src/services/updateDownload';
 
 const VERSION = Constants.expoConfig?.version ?? '0.3.1';
@@ -50,6 +55,7 @@ const DEFAULT_CATS: { name: string; kind: 'income' | 'expense' }[] = [
   { name: 'အိမ်သုံး', kind: 'expense' }, { name: 'မနက်ဈေးဖိုး', kind: 'expense' },
   { name: 'စားစရိတ်', kind: 'expense' }, { name: 'ဆီဖိုး/ခရီး', kind: 'expense' },
   { name: 'ဆိုင်ရင်းနှီး', kind: 'expense' }, { name: 'အကြွေးဆပ်', kind: 'expense' },
+  { name: 'ငွေလွဲ', kind: 'expense' },
   { name: 'လှူဒါန်း', kind: 'expense' }, { name: 'အခြားထွက်ငွေ', kind: 'expense' }];
 const UNITS: { key: UnitFilter; label: string }[] = [
   { key: 'shop', label: 'ဆိုင်' }, { key: 'car', label: 'ကား' }, { key: 'all', label: 'အားလုံး' }];
@@ -79,7 +85,7 @@ type Overlay = 'debts' | 'budget' | 'recurring' | 'networth' | 'goals' | null;
 interface Ctx {
   th: Theme; wallets: Wallet[]; cats: Category[]; txs: Transaction[];
   debts: Debt[]; payments: DebtPayment[]; recurring: Recurring[];
-  goals: Goal[]; contributions: GoalContribution[];
+  goals: Goal[]; contributions: GoalContribution[]; monthSnapshots: MonthSnapshot[];
   openScreen: (o: Overlay) => void;
   month: string; setMonth: (m: string) => void; unit: UnitFilter;
   setUnit: (u: UnitFilter) => void; reload: () => Promise<void>;
@@ -99,6 +105,7 @@ export default function App() {
   const [recurring, setRecurring] = useState<Recurring[]>([]);
   const [goals, setGoals] = useState<Goal[]>([]);
   const [contributions, setContributions] = useState<GoalContribution[]>([]);
+  const [monthSnapshots, setMonthSnapshots] = useState<MonthSnapshot[]>([]);
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [setupDone, setSetupDone] = useState<boolean | null>(null);
   const [openings, setOpenings] = useState<string[]>(DEFAULT_WALLETS.map(() => '0'));
@@ -116,11 +123,11 @@ export default function App() {
   const s = useMemo(() => makeStyles(th), [th]);
 
   const reload = useCallback(async () => {
-    const [w, c, t, d, pay, rec, g, gc] = await Promise.all([listWallets(), listCategories(),
+    const [w, c, t, d, pay, rec, g, gc, ms] = await Promise.all([listWallets(), listCategories(),
       listTransactions(), listDebts(), listDebtPayments(), listRecurring(),
-      listGoals(), listGoalContributions()]);
+      listGoals(), listGoalContributions(), listMonthSnapshots()]);
     setWallets(w); setCats(c); setTxs(t); setDebts(d); setPayments(pay); setRecurring(rec);
-    setGoals(g); setContributions(gc);
+    setGoals(g); setContributions(gc); setMonthSnapshots(ms);
   }, []);
 
   useEffect(() => { (async () => {
@@ -134,11 +141,16 @@ export default function App() {
       const c = await listCategories();
       if (!c.some((x) => x.name === 'မနက်ဈေးဖိုး')) {
         await addCategory({ ownerId: DEFAULT_OWNER_ID, name: 'မနက်ဈေးဖိုး', kind: 'expense',
-          icon: null, color: null, budget: 0, archived: false, sort: c.length });
+          icon: null, color: null, budget: 0, archived: false, sort: c.length, nonExpense: null });
       }
       if (!c.some((x) => x.name === 'အကြွေးရ')) {
         await addCategory({ ownerId: DEFAULT_OWNER_ID, name: 'အကြွေးရ', kind: 'income',
-          icon: null, color: null, budget: 0, archived: false, sort: c.length + 1 });
+          icon: null, color: null, budget: 0, archived: false, sort: c.length + 1, nonExpense: null });
+      }
+      if (!c.some((x) => x.name === 'ငွေလွဲ')) {
+        await addCategory({ ownerId: DEFAULT_OWNER_ID, name: 'ငွေလွဲ', kind: 'expense',
+          icon: null, color: null, budget: 0, archived: false, sort: c.length + 2,
+          nonExpense: 'transfer' });
       }
       // Recurring: generate due entries once per month (idempotent source_ref).
       const due = dueRecurring(await listRecurring(), await listSourceRefs(), todayYangon());
@@ -149,6 +161,12 @@ export default function App() {
           source: 'recurring', sourceRef: ref }).catch(() => undefined);
       }
       await reload();
+      // v0.5.0: freeze completed months (insert-only; backfill = estimated).
+      const [fw, fc, ft, fd, fp, fms] = await Promise.all([listWallets(), listCategories(),
+        listTransactions(), listDebts(), listDebtPayments(), listMonthSnapshots()]);
+      const freezes = planFreezeCapture({ wallets: fw, categories: fc, transactions: ft,
+        debts: fd, debtPayments: fp, monthSnapshots: fms }, todayYangon(), Date.now());
+      if (freezes.length) { await insertMonthSnapshots(freezes); await reload(); }
     }
     maybeDailySnapshot(todayYangon()).catch(() => undefined);
   })(); }, [reload]);
@@ -177,6 +195,7 @@ export default function App() {
   useEffect(() => {
     if (!locked && setupDone && !bridgeOpenedRef.current) {
       bridgeOpenedRef.current = true;
+      setMeta('last_open_at', String(Date.now())).catch(() => undefined);
       scheduleBridgeAutoExport();
       scheduleNightlySummary();
       // v0.4.3: ညီ drafts auto-accept (owner trust decision); source=nyi
@@ -237,7 +256,8 @@ export default function App() {
     }
     for (let i = 0; i < DEFAULT_CATS.length; i++) {
       await addCategory({ ownerId: DEFAULT_OWNER_ID, name: DEFAULT_CATS[i].name,
-        kind: DEFAULT_CATS[i].kind, icon: null, color: null, budget: 0, archived: false, sort: i });
+        kind: DEFAULT_CATS[i].kind, icon: null, color: null, budget: 0, archived: false, sort: i,
+        nonExpense: defaultNonExpense(DEFAULT_CATS[i].name) });
     }
     await setMeta('setup_done', '1'); setSetupDone(true); await reload();
   }
@@ -272,7 +292,7 @@ export default function App() {
     </ScrollView>);
   }
 
-  const ctx: Ctx = { th, wallets, cats, txs, debts, payments, recurring, goals, contributions,
+  const ctx: Ctx = { th, wallets, cats, txs, debts, payments, recurring, goals, contributions, monthSnapshots,
     openScreen: setOverlay, month, setMonth, unit, setUnit, reload,
     goList: (catId) => { setListCat(catId); setTab('list'); } };
   const tabs: { key: Tab; label: string; icon: string }[] = [
@@ -393,11 +413,11 @@ function MonthSwitch({ ctx, s }: { ctx: Ctx; s: Styles }) {
 
 function Home({ ctx, s }: { ctx: Ctx; s: Styles }) {
   const { th, wallets, cats, txs, month, unit } = ctx;
-  const summary = useMemo(() => monthSummary(txs, month, unit), [txs, month, unit]);
+  const summary = useMemo(() => monthSummary(txs, month, unit, cats), [txs, month, unit, cats]);
   const total = wallets.filter((w) => !w.archived)
     .reduce((sum, w) => sum + walletBalance(w, txs), 0);
   const weak = useMemo(() => weaknesses(txs, cats, month, unit), [txs, cats, month, unit]);
-  const profits = useMemo(() => unitProfits(txs, month), [txs, month]);
+  const profits = useMemo(() => unitProfits(txs, month, cats), [txs, month, cats]);
   const catName = (id: number | null) => cats.find((c) => c.id === id)?.name ?? '—';
   return (<ScrollView contentContainerStyle={s.pad}>
     <Text style={s.title}>ကိုထက် ငွေစာရင်း</Text>
@@ -409,7 +429,9 @@ function Home({ ctx, s }: { ctx: Ctx; s: Styles }) {
     </View>
     <View style={s.card}>
       {([['ဝင်ငွေ', summary.income, th.green2, false],
-        ['ထွက်ငွေ', summary.expense, th.red, false],
+        ['ကုန်ကျစရိတ် (တကယ်)', summary.expense, th.red, false],
+        ['အကြွေးဆပ်', summary.debtRepay, th.muted, false],
+        ['ငွေလွဲ', summary.transfer, th.muted, false],
         ['ကျန်', summary.net, summary.net >= 0 ? th.green2 : th.red, true]] as
         [string, number, string, boolean][]).map(([label, value, color, signed], i) => (
         <View key={label} style={[s.summaryRow, i > 0 && s.summaryRowBorder]}>
@@ -417,19 +439,25 @@ function Home({ ctx, s }: { ctx: Ctx; s: Styles }) {
           <Text style={[s.summaryNum, { color }]}>
             {signed && value >= 0 ? '+' : ''}{formatKyat(value)} ကျပ်</Text>
         </View>))}
+      <Text style={s.dim}>အရင်က ထွက်ငွေ {formatKyat(summary.totalOut)} = ကုန်ကျစရိတ်
+        {' '}{formatKyat(summary.expense)} + အကြွေးဆပ် {formatKyat(summary.debtRepay)}
+        {' '}+ ငွေလွဲ {formatKyat(summary.transfer)}။ ငွေ ပျောက်တာ မဟုတ်ပါ —
+        အကြွေးဆပ်နဲ့ ငွေလွဲကို ကုန်ကျစရိတ်က ခွဲပြတာပါ။</Text>
     </View>
-    {(() => { const d = daySummary(txs, todayYangon());
+    {(() => { const d = daySummary(txs, todayYangon(), cats);
       return (<View style={s.card}>
         <Text style={s.h2}>ဒီနေ့ အကျဉ်းချုပ်</Text>
         <Text style={s.rowText}>ဝင်ငွေ <Text style={{ color: th.green2, fontWeight: '700' }}>
-          {formatKyat(d.income)}</Text> · ထွက်ငွေ <Text style={{ color: th.red, fontWeight: '700' }}>
-          {formatKyat(d.expense)}</Text> · ကျန် <Text style={{
+          {formatKyat(d.income)}</Text> · ကုန်ကျစရိတ် <Text style={{ color: th.red, fontWeight: '700' }}>
+          {formatKyat(d.expense)}</Text>{d.debtRepay > 0 ? ` · အကြွေးဆပ် ${formatKyat(d.debtRepay)}` : ''}
+          {d.transfer > 0 ? ` · ငွေလွဲ ${formatKyat(d.transfer)}` : ''} · ကျန် <Text style={{
             color: d.net >= 0 ? th.green2 : th.red, fontWeight: '700' }}>
           {d.net >= 0 ? '+' : ''}{formatKyat(d.net)} ကျပ်</Text></Text>
         <Text style={s.dim}>ည ၉ နာရီမှာ ဒီအကျဉ်းချုပ် notification လာမယ်</Text>
       </View>); })()}
     {(() => { const dt = debtTotals(ctx.debts, ctx.payments, txs);
       const over = budgetRows(txs, cats, month).filter((r) => r.over).length;
+      const near = budgetRows(txs, cats, month).filter((r) => !r.over && r.pct >= 80).length;
       return (<>
       <Pressable style={s.card} onPress={() => ctx.openScreen('debts')}>
         <Text style={s.h2}>အကြွေး</Text>
@@ -443,7 +471,9 @@ function Home({ ctx, s }: { ctx: Ctx; s: Styles }) {
       <Pressable style={s.card} onPress={() => ctx.openScreen('budget')}>
         <Text style={s.h2}>ဘတ်ဂျက်</Text>
         <Text style={[s.rowText, over > 0 && { color: th.red }]}>
-          {over > 0 ? `ဘတ်ဂျက် ကျော်နေတာ ${over} မျိုး ရှိတယ်` : 'ဘတ်ဂျက် အတွင်းမှာ ရှိတယ်'}</Text>
+          {over > 0 ? `ဘတ်ဂျက် ကျော်နေတာ ${over} မျိုး ရှိတယ်`
+            : near > 0 ? `ဘတ်ဂျက် ၈၀% ကျော်နေတာ ${near} မျိုး ရှိတယ် — သတိထားပါနော်`
+            : 'ဘတ်ဂျက် အတွင်းမှာ ရှိတယ်'}</Text>
         <Text style={s.dim}>နှိပ်ပြီး အသေးစိတ် ကြည့်ရန်</Text>
       </Pressable></>); })()}
     {weak.length > 0 && (<View style={[s.card, { borderColor: th.red }]}>
@@ -463,7 +493,7 @@ function Home({ ctx, s }: { ctx: Ctx; s: Styles }) {
         </View>
         <Text style={[s.bigNum2, { color: p.net >= 0 ? th.green2 : th.red }]}>
           {p.net >= 0 ? '+' : ''}{formatKyat(p.net)} ကျပ်</Text>
-        <Text style={s.dim}>ဝင်ငွေ {formatKyat(p.income)} · ထွက်ငွေ {formatKyat(p.expense)}</Text>
+        <Text style={s.dim}>ဝင်ငွေ {formatKyat(p.income)} · ကုန်ကျစရိတ် {formatKyat(p.expense)}{p.debtRepay > 0 ? ` · အကြွေးဆပ် ${formatKyat(p.debtRepay)}` : ''}{p.transfer > 0 ? ` · ငွေလွဲ ${formatKyat(p.transfer)}` : ''}</Text>
       </View>))}
     </>)}
     <Text style={s.h}>အိတ်များ</Text>
@@ -629,7 +659,13 @@ function AddScreen({ ctx, s, onDone }: { ctx: Ctx; s: Styles; onDone: () => void
       const txId = await addTransaction(cand);
       if (plan) await addDebtPayment({ ownerId: DEFAULT_OWNER_ID, debtId: plan.debtId,
         transactionId: txId, amount: plan.amount, date });
-      onDone();
+      const alerts = await checkBudgetAlerts();
+      if (alerts.length > 0) {
+        const a = alerts[0];
+        Alert.alert('ဘတ်ဂျက် သတိပေးချက်',
+          `${a.categoryName} ဒီလ ${formatKyat(a.spent)} / ${formatKyat(a.budget)} ကျပ် (${a.pct}%) သုံးပြီးပြီနော်`,
+          [{ text: 'ရပြီ', onPress: () => onDone() }]);
+      } else onDone();
     }
     catch { setErr('သိမ်းလို့ မရပါ'); } finally { setSaving(false); }
   }
@@ -691,7 +727,7 @@ function AddScreen({ ctx, s, onDone }: { ctx: Ctx; s: Styles; onDone: () => void
       <TextInput style={[s.bigNum, s.amountInput,
         { color: type === 'income' ? th.green2 : type === 'expense' ? th.red : th.text }]}
         value={amount ? formatKyat(amount) : ''} onChangeText={onAmount}
-        keyboardType="numeric" returnKeyType="done" placeholder="0 ကျပ်"
+        keyboardType="numeric" returnKeyType="go" onSubmitEditing={() => save()} placeholder="0 ကျပ်"
         placeholderTextColor={th.muted} maxLength={15} />
       {!!amount && <Text style={[s.dim, { textAlign: 'center' }]}>
         {formatKyat(amount)} ကျပ် · {lakhLabel(amount)}</Text>}
@@ -704,7 +740,10 @@ function AddScreen({ ctx, s, onDone }: { ctx: Ctx; s: Styles; onDone: () => void
         <Text style={s.chipText}>ရှင်းမည်</Text></Pressable>
     </View>
     <Text style={s.label}>မှတ်ချက်</Text>
-    <TextInput style={s.input} value={note} onChangeText={setNote} placeholderTextColor={th.muted} />
+    <TextInput style={s.input} value={note} onChangeText={setNote} placeholderTextColor={th.muted}
+      placeholder="လူနာမည် · အကြောင်း" />
+    <Text style={s.dim}>ပုံစံ: လူနာမည် · အကြောင်း (ဥပမာ ကိုမျိုး · ဆီဖိုး) — ဒီလို ရေးရင်
+      အစီရင်ခံမှာ လူအလိုက် စုပြီး ပြပေးမယ်</Text>
     <Text style={s.label}>နေ့စွဲ (YYYY-MM-DD)</Text>
     <TextInput style={s.input} value={date} onChangeText={setDate} />
     {!!err && <Text style={s.err}>{err}</Text>}
@@ -752,13 +791,18 @@ function Donut({ ctx, s, rows, total, kind }:
 
 function Report({ ctx, s }: { ctx: Ctx; s: Styles }) {
   const { th, cats, txs, month, unit } = ctx;
-  const [view, setView] = useState<'cat' | 'monthly' | 'calendar'>('cat');
+  const [view, setView] = useState<'cat' | 'note' | 'monthly' | 'calendar'>('cat');
   const [kind, setKind] = useState<'income' | 'expense'>('expense');
   const rows = useMemo(() => compareCategories(txs, cats, month, kind, unit),
     [txs, cats, month, kind, unit]);
   const total = rows.reduce((sum, r) => sum + r.total, 0);
-  const series = useMemo(() => monthlySeries(txs, month, 6, unit), [txs, month, unit]);
-  const daily = useMemo(() => dailyTotals(txs, month, unit), [txs, month, unit]);
+  const series = useMemo(() => monthlySeries(txs, month, 6, unit, cats), [txs, month, unit, cats]);
+  const daily = useMemo(() => dailyTotals(txs, month, unit, cats), [txs, month, unit, cats]);
+  const notes = useMemo(() => noteGroups(txs, month, unit, cats), [txs, month, unit, cats]);
+  const monthEnds = useMemo(() => monthEndRows({ wallets: ctx.wallets, categories: cats,
+    transactions: txs, debts: ctx.debts, debtPayments: ctx.payments,
+    monthSnapshots: ctx.monthSnapshots }, month, 6),
+    [ctx.wallets, cats, txs, ctx.debts, ctx.payments, ctx.monthSnapshots, month]);
   const catName = (id: number | null) => cats.find((c) => c.id === id)?.name ?? '—';
   const maxBar = Math.max(1, ...series.flatMap((x) => [x.income, x.expense]));
   const [y, m] = month.split('-').map(Number);
@@ -770,7 +814,7 @@ function Report({ ctx, s }: { ctx: Ctx; s: Styles }) {
     <MonthSwitch ctx={ctx} s={s} />
     <UnitSwitch ctx={ctx} s={s} />
     <View style={s.segRow}>
-      {([['cat', 'အမျိုးအစား'], ['monthly', 'လအလိုက်'], ['calendar', 'ပြက္ခဒိန်']] as const)
+      {([['cat', 'အမျိုးအစား'], ['note', 'လူ/မှတ်ချက်'], ['monthly', 'လအလိုက်'], ['calendar', 'ပြက္ခဒိန်']] as const)
         .map(([v, label]) => (
           <Pressable key={v} style={[s.seg, view === v && s.segActive]} onPress={() => setView(v)}>
             <Text style={[s.segText, view === v && s.segTextActive]}>{label}</Text></Pressable>))}
@@ -809,6 +853,24 @@ function Report({ ctx, s }: { ctx: Ctx; s: Styles }) {
       })}
       <Text style={s.dim}>အမျိုးအစား နှိပ်ရင် အဲဒီ စာရင်းတွေ ပြမယ်။ % က ပြီးခဲ့တဲ့လနဲ့ ယှဉ်ထားတာ။</Text>
     </>)}
+    {view === 'note' && (<>
+      {notes.length === 0 && <Text style={s.dim}>စာရင်း မရှိသေးပါ</Text>}
+      {notes.map((g) => (
+        <View key={g.label} style={s.listCardCol}>
+          <View style={s.listCardInner}>
+            <Text style={[s.rowText, { flex: 1 }]}>{g.label}</Text>
+            <Text style={s.dim}>{g.count} ခု</Text>
+            <Text style={[s.rowText, { fontWeight: '700',
+              color: g.net >= 0 ? th.green2 : th.red }]}>
+              {g.net >= 0 ? '+' : ''}{formatKyat(g.net)}</Text>
+          </View>
+          <Text style={s.dim}>ဝင် {formatKyat(g.income)} · ကုန်ကျ {formatKyat(g.expense)}
+            {g.debtRepay > 0 ? ` · အကြွေးဆပ် ${formatKyat(g.debtRepay)}` : ''}
+            {g.transfer > 0 ? ` · ငွေလွဲ ${formatKyat(g.transfer)}` : ''}</Text>
+        </View>))}
+      <Text style={s.dim}>လူနာမည် (payee) ရှိရင် အဲဒီနာမည်နဲ့ စုတယ်၊ မရှိရင် မှတ်ချက်
+        "·" မတိုင်ခင် အပိုင်းနဲ့ စုတယ်။ ရေးပုံ ကွဲရင် ကွဲတဲ့အတိုင်း ပြတယ်။</Text>
+    </>)}
     {view === 'monthly' && (<View style={s.card}>
       <Text style={s.h2}>၆ လ ဝင်ငွေ / ထွက်ငွေ</Text>
       <View style={s.barsRow}>
@@ -823,7 +885,22 @@ function Report({ ctx, s }: { ctx: Ctx; s: Styles }) {
               {x.net >= 0 ? '+' : ''}{Math.round(x.net / 1000)}k</Text>
           </View>))}
       </View>
-      <Text style={s.dim}>အစိမ်း ဝင်ငွေ · အနီ ထွက်ငွေ · အောက်က ကျန် (ထောင်ကျပ်)</Text>
+      <Text style={s.dim}>အစိမ်း ဝင်ငွေ · အနီ ကုန်ကျစရိတ် (အကြွေးဆပ်/ငွေလွဲ မပါ) · အောက်က ကျန် (ထောင်ကျပ်)</Text>
+    </View>)}
+    {view === 'monthly' && (<View style={s.card}>
+      <Text style={s.h2}>လအဆုံး မှတ်တမ်း</Text>
+      {monthEnds.slice().reverse().map((r) => (
+        <View key={r.month} style={{ gap: 2, paddingVertical: 6 }}>
+          <Text style={s.rowText}>{monthLabel(r.month)} — ကျန်
+            {' '}<Text style={{ fontWeight: '700', color: r.net >= 0 ? th.green2 : th.red }}>
+              {r.net >= 0 ? '+' : ''}{formatKyat(r.net)}</Text>
+            {' '}· အသားတင် {formatKyat(r.netWorth)}</Text>
+          <Text style={s.dim}>ဝင် {formatKyat(r.income)} · ကုန်ကျ {formatKyat(r.expense)}
+            {r.debtRepay > 0 ? ` · အကြွေးဆပ် ${formatKyat(r.debtRepay)}` : ''}
+            {r.transfer > 0 ? ` · ငွေလွဲ ${formatKyat(r.transfer)}` : ''}
+            {r.frozen ? (r.frozen.estimated ? ' · မှတ်တမ်း ခန့်မှန်း' : ' · မှတ်တမ်း သိမ်းပြီး') : ''}
+            {r.editedAfterFreeze ? ' · သိမ်းပြီးမှ ပြင်ထားတာ ရှိတယ်' : ''}</Text>
+        </View>))}
     </View>)}
     {view === 'calendar' && (<View style={s.card}>
       <Text style={s.h2}>{monthLabel(month)} — နေ့အလိုက် ထွက်ငွေ</Text>
@@ -841,7 +918,7 @@ function Report({ ctx, s }: { ctx: Ctx; s: Styles }) {
       </View>
       <Text style={s.dim}>အနီ ရင့်လေ အဲဒီနေ့ ထွက်ငွေ များလေ။</Text>
     </View>)}
-    {(() => { const ins = monthInsight(txs, month, todayYangon(), unit);
+    {(() => { const ins = monthInsight(txs, month, todayYangon(), unit, cats);
       return (<View style={s.card}>
         <Text style={s.h2}>လအကျဉ်း</Text>
         <Text style={s.rowText}>ကျန် <Text style={{ fontWeight: '700',
@@ -849,8 +926,8 @@ function Report({ ctx, s }: { ctx: Ctx; s: Styles }) {
           {ins.net >= 0 ? '+' : ''}{formatKyat(ins.net)} ကျပ်</Text></Text>
         <Text style={s.rowText}>အများဆုံး သုံးတာ: {catName(ins.topExpenseCategoryId)}
           {' '}({formatKyat(ins.topExpenseTotal)})</Text>
-        <Text style={s.rowText}>နေ့တိုင်း ပျမ်းမျှ ထွက်ငွေ: {formatKyat(ins.dailyAvgExpense)} ကျပ်</Text>
-        <Text style={s.rowText}>လကုန် ခန့်မှန်း ထွက်ငွေ: {formatKyat(ins.projectedExpense)} ကျပ်
+        <Text style={s.rowText}>နေ့တိုင်း ပျမ်းမျှ ကုန်ကျစရိတ်: {formatKyat(ins.dailyAvgExpense)} ကျပ်</Text>
+        <Text style={s.rowText}>လကုန် ခန့်မှန်း ကုန်ကျစရိတ်: {formatKyat(ins.projectedExpense)} ကျပ်
           {' '}· ကျန် <Text style={{ color: ins.projectedNet >= 0 ? th.green2 : th.red }}>
           {ins.projectedNet >= 0 ? '+' : ''}{formatKyat(ins.projectedNet)}</Text></Text>
       </View>); })()}
@@ -885,7 +962,9 @@ function Settings({ ctx, s, dark, bioOn, setDark, setBio }:
   const [bridgeLast, setBridgeLast] = useState<number | null>(null);
   const [bridgeBusy, setBridgeBusy] = useState(false);
   const [nightlyOn, setNightlyOn] = useState(true);
+  const [weeklyOn, setWeeklyOn] = useState(true);
   useEffect(() => { getMeta('nightly_on').then((v) => setNightlyOn(v !== '0')); }, []);
+  useEffect(() => { getMeta('weekly_on').then((v) => setWeeklyOn(v !== '0')); }, []);
   useEffect(() => { getMeta('account_name').then((v) => { if (v) setName(v); }); }, []);
   const refreshBridge = useCallback(async () => {
     const st = await getBridgeState();
@@ -940,8 +1019,19 @@ function Settings({ ctx, s, dark, bioOn, setDark, setBio }:
     const picked = await DocumentPicker.getDocumentAsync({ type: 'application/json' });
     if (picked.canceled || !picked.assets[0]) return;
     const json = await new File(picked.assets[0].uri).text();
-    Alert.alert('Backup ပြန်သွင်းမလား', 'လက်ရှိ data အစားထိုးပါမယ်', [
-      { text: 'မလုပ်ပါ' },
+    const payload = parseBackup(json);
+    if (!payload) { setMsg('ဖိုင် မှားနေပါတယ်'); return; }
+    const newest = ctx.txs.reduce<string | null>(
+      (m, x) => (m === null || x.date > m ? x.date : m), null);
+    const info = restoreInfo(payload, newest);
+    Alert.alert('Backup ပြန်သွင်းမလား',
+      `Backup ရက်စွဲ: ${info.exportedAt ? info.exportedAt.slice(0, 10) : 'မသိ'} · ` +
+      `စာရင်း ${info.transactions} ခု\nလက်ရှိ data အားလုံး အစားထိုးပါမယ်။` +
+      (info.olderThanCurrent
+        ? '\nသတိ: ဒီ backup က လက်ရှိ စာရင်းထက် အဟောင်းပါ — ကိန်း နောက်ပြန် သွားမယ်၊ ' +
+          'သွင်းပြီးသား စာရင်းတွေ ပျောက်ပြီး ထပ်ထည့်မိနိုင်ပါတယ်။'
+        : ''),
+      [{ text: 'မလုပ်ပါ' },
       { text: 'သွင်းမည်', onPress: async () => {
         setMsg(await importBackupJson(json) ? 'ပြန်သွင်းပြီး' : 'ဖိုင် မှားနေပါတယ်');
         await reload();
@@ -1046,7 +1136,8 @@ function Settings({ ctx, s, dark, bioOn, setDark, setBio }:
         <Pressable style={s.btn} onPress={async () => {
           if (!newCat.trim()) return;
           await addCategory({ ownerId: DEFAULT_OWNER_ID, name: newCat.trim(), kind: catKind,
-            icon: null, color: null, budget: 0, archived: false, sort: cats.length });
+            icon: null, color: null, budget: 0, archived: false, sort: cats.length,
+            nonExpense: defaultNonExpense(newCat.trim()) });
           setNewCat(''); await reload();
         }}><Text style={s.btnText}>အမျိုးအစား ထည့်မည်</Text></Pressable>
         {cats.filter((c) => !c.archived).map((c) => (
@@ -1066,6 +1157,15 @@ function Settings({ ctx, s, dark, bioOn, setDark, setBio }:
                 await setCategoryBudget(c.id, n); await reload(); setMsg('ဘတ်ဂျက် သိမ်းပြီး');
               }}><Text style={s.btnText}>သိမ်း</Text></Pressable>
             </View>)}
+            {c.kind === 'expense' && (<Pressable style={s.smallBtn} onPress={async () => {
+              const next = c.nonExpense === null ? 'debtRepay'
+                : c.nonExpense === 'debtRepay' ? 'transfer' : null;
+              await setCategoryNonExpense(c.id, next); await reload();
+              setMsg('အမျိုးအစား သတ်မှတ်ချက် ပြောင်းပြီး');
+            }}><Text style={s.btnText}>သတ်မှတ်ချက်: {c.nonExpense === 'debtRepay'
+              ? 'အကြွေးဆပ် (ကုန်ကျစရိတ် မဟုတ်)'
+              : c.nonExpense === 'transfer' ? 'ငွေလွဲ (ကုန်ကျစရိတ် မဟုတ်)'
+              : 'ကုန်ကျစရိတ်'} — နှိပ်ပြီး ပြောင်းရန်</Text></Pressable>)}
           </View>))}
       </View>)}
     </View>
@@ -1079,8 +1179,12 @@ function Settings({ ctx, s, dark, bioOn, setDark, setBio }:
           Download folder ရွေးတာ အဆင်ပြေဆုံးပါ။
           ဒီ Folder ထဲက ဖိုင်ကို တခြား app တွေလည်း ဖတ်နိုင်ပါတယ်။</Text>
         <Text style={s.dim}>{bridgeLast
-          ? `နောက်ဆုံး ထုတ်ချိန်: ${new Date(bridgeLast).toLocaleString()}`
+          ? `နောက်ဆုံး ထုတ်ချိန်: ${new Date(bridgeLast).toLocaleString()} ` +
+            `(${snapshotAge(bridgeLast, Date.now()).hours} နာရီ ကြာပြီ)`
           : 'မထုတ်ရသေးပါ'}</Text>
+        {!!bridgeLast && snapshotAge(bridgeLast, Date.now()).stale && (
+          <Text style={{ color: th.red }}>၄၈ နာရီ ကျော်ပြီ — ညီ ကိန်း အဟောင်း
+            ဖြစ်နေမယ်၊ အခု ထုတ်ပါနော်</Text>)}
         <Pressable style={s.btn} onPress={doBridgePick}>
           <Text style={s.btnText}>Folder ရွေးမည်</Text></Pressable>
         <Pressable style={s.btn} onPress={doBridgeExport} disabled={bridgeBusy}>
@@ -1098,6 +1202,12 @@ function Settings({ ctx, s, dark, bioOn, setDark, setBio }:
           onValueChange={async (v) => { setNightlyOn(v);
             await setMeta('nightly_on', v ? '1' : '0');
             if (v) scheduleNightlySummary(); else cancelNightlySummary(); }} />} />
+      <Row icon="◔" color="#5FA8A0" label="အပတ်စဉ် အကျဉ်းချုပ်"
+        sub="တနင်္ဂနွေ ည ၉ နာရီ — အဲဒီနေ့ ညစဉ်အစား ဒါပဲ လာမယ်"
+        right={<Switch value={weeklyOn} trackColor={{ true: th.green }}
+          onValueChange={async (v) => { setWeeklyOn(v);
+            await setMeta('weekly_on', v ? '1' : '0');
+            scheduleNightlySummary(); }} />} />
     </View>
     <Text style={s.h}>အကြောင်း</Text>
     <View style={s.card}>
@@ -1163,6 +1273,7 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
     await addDebtPayment({ ownerId: DEFAULT_OWNER_ID, debtId: d.id,
       transactionId: txId, amount: amt, date: today });
     setPayFor(null); setPayText(''); setMsg('ဆပ်ပြီး စာရင်း ထည့်ပြီး');
+    await checkBudgetAlerts();
     await reload();
   }
   const list = debts.filter((d) => !d.archived && d.direction === dir);
@@ -1244,14 +1355,26 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
 }
 
 function BudgetScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
-  const { th, txs, cats, month } = ctx;
+  const { th, txs, cats, month, reload } = ctx;
   const rows = budgetRows(txs, cats, month);
+  const suggestions = budgetSuggestions(txs, cats, month);
   const catName = (id: number) => cats.find((c) => c.id === id)?.name ?? '—';
   return (<ScrollView contentContainerStyle={s.pad}>
     <ScreenHead ctx={ctx} s={s} title="ဘတ်ဂျက်" />
     <MonthSwitch ctx={ctx} s={s} />
     {rows.length === 0 && <Text style={s.dim}>
       ဘတ်ဂျက် သတ်မှတ်ထားတာ မရှိသေးပါ။ ဆက်တင် → အမျိုးအစားများ မှာ သတ်မှတ်ပါ။</Text>}
+    {suggestions.length > 0 && (<>
+      <Text style={s.h}>အကြံပြု ဘတ်ဂျက် (ပြီးခဲ့တဲ့လ ကုန်ကျမှု)</Text>
+      <Text style={s.dim}>အလိုလို မသိမ်းပါ — အတည်ပြုမှ သိမ်းမယ်။</Text>
+      {suggestions.map((g) => (
+        <View key={g.categoryId} style={s.listCardCol}>
+          <Text style={s.rowText}>{g.categoryName} — ပြီးခဲ့တဲ့လ {formatKyat(g.suggested)} ကျပ်</Text>
+          <Pressable style={s.btn} onPress={async () => {
+            await setCategoryBudget(g.categoryId, g.suggested); await reload();
+          }}><Text style={s.btnText}>ဒီပမာဏ ဘတ်ဂျက် သိမ်းမည်</Text></Pressable>
+        </View>))}
+    </>)}
     {rows.map((r) => (
       <View key={r.categoryId} style={[s.listCardCol, r.over && { borderColor: th.red }]}>
         <View style={s.listCardInner}>

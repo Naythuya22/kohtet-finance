@@ -41,7 +41,7 @@ describe('validate + duplicate', () => {
 });
 
 const cat = (id: number, budget = 0): Category => ({ id, ownerId: 'o', name: `c${id}`,
-  kind: 'expense', icon: null, color: null, budget, archived: false, sort: 0, createdAt: 0 });
+  kind: 'expense', icon: null, color: null, budget, archived: false, sort: 0, createdAt: 0, nonExpense: null });
 describe('unit dimension', () => {
   const txs = [
     tx({ type: 'income', amount: 800000, unit: 'shop', categoryId: 1 }),
@@ -97,7 +97,7 @@ describe('compare + budget + weakness', () => {
 
 const mkCat = (p: Partial<Category>): Category => ({ id: 1, ownerId: 'o', name: 'c',
   kind: 'expense', icon: null, color: null, budget: 0, archived: false, sort: 0,
-  createdAt: 0, ...p });
+  createdAt: 0, nonExpense: null, ...p });
 const debt = (p: Partial<Debt>): Debt => ({ id: 1, ownerId: 'o', person: 'A',
   direction: 'i_owe', principal: 100000, interestRateBp: 0, openedDate: '2026-12-01',
   dueDate: null, unit: 'personal', note: null, archived: false, createdAt: 0, ...p });

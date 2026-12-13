@@ -10,7 +10,8 @@ describe('daySummary', () => {
       tx({ type: 'transfer', amount: 9000, fee: 100, toWalletId: 2 }),
       tx({ amount: 777, date: '2026-12-10' }), tx({ amount: 888, deletedAt: 1 })],
       '2026-12-11');
-    expect(d).toEqual({ date: '2026-12-11', income: 5000, expense: 2100, net: 2900, count: 3 });
+    expect(d).toEqual({ date: '2026-12-11', income: 5000, expense: 2100, debtRepay: 0,
+      transfer: 0, totalOut: 2100, net: 2900, count: 3 });
   });
 });
 describe('normalizeDateInput', () => {
