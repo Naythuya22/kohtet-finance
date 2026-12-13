@@ -2,11 +2,19 @@ import { monthSummary, walletBalance } from '../../domain/finance';
 import type { Category, Transaction, Wallet } from '../../domain/types';
 import { migrate, MONTH_AGGREGATE_SQL, SCHEMA_VERSION, type DbLike } from '../schema';
 
-// Real SQLite (node:sqlite) so migration + aggregate SQL actually execute.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { DatabaseSync } = require('node:sqlite');
+// Real SQLite (node:sqlite, Node >=22.5) so migration + aggregate SQL
+// actually execute. Older Node (CI was 20): skip gracefully, never fail
+// the suite on a missing builtin — workflow pins Node 22 so CI runs it.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let DatabaseSync: any = null;
+try {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  ({ DatabaseSync } = require('node:sqlite'));
+} catch { DatabaseSync = null; }
+const describeSqlite = DatabaseSync ? describe : describe.skip;
 
-function adapter(db: InstanceType<typeof DatabaseSync>): DbLike {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function adapter(db: any): DbLike {
   return {
     execAsync: async (sql: string) => { db.exec(sql); },
     getAllAsync: async <T,>(sql: string, ...params: unknown[]) =>
@@ -68,7 +76,7 @@ function v4Fixture() {
   return db;
 }
 
-describe('schema v5 migration (v4 fixture)', () => {
+describeSqlite('schema v5 migration (v4 fixture)', () => {
   it('balance unchanged, flags backfilled, month_snapshots created', async () => {
     const db = v4Fixture();
     const before1 = db.prepare(balanceSql).get(1).bal;
