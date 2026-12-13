@@ -442,13 +442,25 @@ function Home({ ctx, s }: { ctx: Ctx; s: Styles }) {
     {(() => { const d = daySummary(txs, todayYangon(), cats);
       return (<View style={s.card}>
         <Text style={s.h2}>ဒီနေ့ အကျဉ်းချုပ်</Text>
-        <Text style={s.rowText}>ဝင်ငွေ <Text style={{ color: th.green2, fontWeight: '700' }}>
-          {formatKyat(d.income)}</Text> · ကုန်ကျစရိတ် <Text style={{ color: th.red, fontWeight: '700' }}>
-          {formatKyat(d.expense)}</Text>{d.debtRepay > 0 ? ` · အကြွေးဆပ် ${formatKyat(d.debtRepay)}` : ''}
-          {d.transfer > 0 ? ` · ငွေလွဲ ${formatKyat(d.transfer)}` : ''} · လက်ကျန်ငွေ <Text style={{
-            color: d.net >= 0 ? th.green2 : th.red, fontWeight: '700' }}>
-          {d.net >= 0 ? '+' : ''}{formatKyat(d.net)} ကျပ်</Text></Text>
-        <Text style={s.dim}>ည ၉ နာရီမှာ ဒီအကျဉ်းချုပ် notification လာမယ်</Text>
+        <View style={s.summaryRow}><Text style={s.rowText}>ဝင်ငွေ</Text>
+          <Text style={[s.rowText, { color: th.green2, fontWeight: '700' }]}>
+            {formatKyat(d.income)}</Text></View>
+        <View style={s.summaryRow}><Text style={s.rowText}>ကုန်ကျစရိတ်</Text>
+          <Text style={[s.rowText, { color: th.red, fontWeight: '700' }]}>
+            {formatKyat(d.expense)}</Text></View>
+        {d.debtRepay > 0 && (<View style={s.summaryRow}>
+          <Text style={s.rowText}>အကြွေးဆပ်</Text>
+          <Text style={[s.rowText, { color: th.red, fontWeight: '700' }]}>
+            {formatKyat(d.debtRepay)}</Text></View>)}
+        {d.transfer > 0 && (<View style={s.summaryRow}>
+          <Text style={s.rowText}>ငွေလွဲ</Text>
+          <Text style={[s.rowText, { fontWeight: '700' }]}>
+            {formatKyat(d.transfer)}</Text></View>)}
+        <View style={[s.summaryRow, s.summaryRowBorder]}>
+          <Text style={s.rowText}>လက်ကျန်ငွေ</Text>
+          <Text style={[s.rowText, { color: d.net >= 0 ? th.green2 : th.red,
+            fontWeight: '700' }]}>
+            {d.net >= 0 ? '+' : ''}{formatKyat(d.net)} ကျပ်</Text></View>
       </View>); })()}
     {(() => { const dt = debtTotals(ctx.debts, ctx.payments, txs);
       const over = budgetRows(txs, cats, month).filter((r) => r.over).length;
@@ -1634,7 +1646,6 @@ function DebtsScreen({ ctx, s }: { ctx: Ctx; s: Styles }) {
       placeholder="မှတ်ချက်" placeholderTextColor={th.muted} />
     {!!msg && <Text style={s.rowText}>{msg}</Text>}
     <Pressable style={s.btn} onPress={add}><Text style={s.btnText}>ထည့်မည်</Text></Pressable>
-    <Text style={s.dim}>မှတ်ချက်: ချေးငွေ ယူရင် အိတ်ထဲ ငွေ တိုးမယ်။ ဈေး အကြွေးဝယ်ရင် ငွေသား မပြောင်းပါ — ဆိုင်ပစ္စည်းဆိုရင် ကုန်ပစ္စည်း တိုးပြီး အသားတင် မပြောင်း၊ သုံးဖို့ဆိုရင် ကုန်ကျစရိတ် ဖြစ်ပြီး အသားတင် လျော့မယ်။ ဆပ်ရင် နှစ်မျိုးလုံး အိတ်က ငွေ လျော့မယ်။</Text>
   </ScrollView>);
 }
 

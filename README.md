@@ -146,3 +146,9 @@ backup confirmed, single-phone assumption, MMK only.
   totals, report summary rows. Settings -> ကုန်ပစ္စည်း ညှိရန် counts
   actual stock value and books only the difference after confirm
   (goods sold/used leave inventory there; no COGS auto-booked).
+
+## v0.5.6 (today summary card)
+- Home ဒီနေ့ အကျဉ်းချုပ် card is now sample-2 list rows (label left,
+  amount right, divider before လက်ကျန်ငွေ); အကြွေးဆပ် amount is red;
+  the 21:00 notification caption line was removed. UI only, no schema/data
+  change.
