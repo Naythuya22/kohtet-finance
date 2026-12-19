@@ -1,0 +1,12 @@
+Finance v0.5.10 — အကြွေးမှတ်ချက် ဖတ်ရလွယ်အောင် ပြင်ချက်
+ကိုခန့်အတွက် လုပ်ရန် အဆင့်များ (laptop, WSL)
+
+၁။ zip ကို D:\Download မှာ ထားပါ။
+၂။ WSL မှာ အောက်က command တစ်ကြောင်းတည်း run ပါ:
+
+unzip -o /mnt/d/Download/finance-app-v0.5.10.zip -d /mnt/d/kohtet-finance && cd /mnt/d/kohtet-finance && npm test && npx tsc --noEmit && git add -A && git commit -m "v0.5.10 debt note history rows" && git push && git tag v0.5.10 && git push origin v0.5.10
+
+၃။ GitHub Actions build အောင်မအောင် စစ်ပါ။ အောင်ရင် Release မှာ APK နဲ့ version.json ပါမပါ စစ်ပြီး အစီရင်ခံပါ။
+၄။ မအောင်ရင် log ထဲက အကြောင်းရင်း အတိအကျကို ပြောပါ။ tag ကို ဖျက်ပြီး ပြန်မတင်ပါနဲ့၊ အရင် အကြောင်းရင်း ရှာပါ။
+
+မှတ်ချက်: ဖုန်းမှာ update တင်ရင် uninstall လုံးဝ မလုပ်ရ၊ data ပျက်မယ်။
