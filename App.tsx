@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert, BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Switch,
+  Alert, AppState, BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Switch,
   Text, TextInput, View,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
@@ -45,7 +45,14 @@ import {
   type InboxFile,
 } from './src/services/bridge';
 import { inboxSourceRef, parseDeleteJson, parseInboxJson, resolveDeleteRequest, resolveInboxEntry } from './src/domain/inbox';
-import { parsePosDailyJson, planPosUpserts, posEntryTx } from './src/domain/posDaily';
+import {
+  parsePosDailyJson, planPosUpserts, posEntryTx, type PosDailySummary,
+} from './src/domain/posDaily';
+import { groupPairCode, isValidPairCode, maskPairCode, normalizePairCode } from './src/domain/pairCode';
+import {
+  clearPosPairCode, fetchPosCloudSummaries, getPosCloudState,
+  recordPosCloudResult, savePosPairCode,
+} from './src/services/posCloud';
 import { checkForUpdate } from './src/services/updater';
 import { cancelNightlySummary, checkBudgetAlerts, scheduleNightlySummary } from './src/services/nightly';
 import { downloadAndInstall } from './src/services/updateDownload';
@@ -77,6 +84,56 @@ async function ensureFlagCategory(cats: Category[], name: string,
   return addCategory({ ownerId: DEFAULT_OWNER_ID, name, kind, icon: null, color: null,
     budget: 0, archived: false, sort: cats.length, nonExpense: flag });
 }
+// v0.6.0/v0.7.0 POS daily upsert, shared by the bridge-inbox file
+// import and the POS cloud auto sync: same planPosUpserts +
+// sourceRef (pos:shopKey:date:part), so a day arriving by both
+// routes updates in place and never duplicates. Shop unit only;
+// personal/car rows are never matched or touched. ws/cs/allTxs are
+// mutated in place so a batch sees its own earlier writes.
+// Returns true when the day actually changed something.
+async function applyPosSummary(summary: PosDailySummary, ws: Wallet[],
+    cs: Category[], allTxs: Transaction[]): Promise<boolean> {
+  let changed = false;
+  for (const a of planPosUpserts(summary, allTxs)) {
+    if (a.action === 'skip') continue;
+    changed = true;
+    if (a.action === 'delete') {
+      await softDeleteTransaction(a.txId);
+      const t = allTxs.find((x) => x.id === a.txId);
+      if (t) t.deletedAt = Date.now();
+      continue;
+    }
+    if (a.action === 'update') {
+      await updateTransactionAmount(a.txId, a.entry.amount);
+      const t = allTxs.find((x) => x.id === a.txId);
+      if (t) t.amount = a.entry.amount;
+      continue;
+    }
+    const wallet = ws.find((w) => !w.archived &&
+      w.name.toLowerCase() === a.entry.walletName.toLowerCase());
+    if (!wallet) throw new Error('wallet');
+    let cat = cs.find((c) => !c.archived && c.kind === a.entry.type &&
+      c.name === a.entry.categoryName);
+    if (!cat) {
+      const cid = await addCategory({ ownerId: DEFAULT_OWNER_ID,
+        name: a.entry.categoryName, kind: a.entry.type, icon: null,
+        color: null, budget: 0, archived: false, sort: cs.length,
+        nonExpense: null });
+      cat = { id: cid, ownerId: DEFAULT_OWNER_ID, name: a.entry.categoryName,
+        kind: a.entry.type, icon: null, color: null, budget: 0,
+        archived: false, sort: cs.length, createdAt: Date.now(),
+        nonExpense: null };
+      cs.push(cat);
+    }
+    const txId = await addTransaction(posEntryTx(a.entry,
+      summary.date, wallet.id, cat.id));
+    allTxs.push({ ...posEntryTx(a.entry, summary.date,
+      wallet.id, cat.id), id: txId, createdAt: Date.now(),
+      updatedAt: Date.now(), deletedAt: null });
+  }
+  return changed;
+}
+
 const monthLabel = (m: string) => `${MONTH_MY[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
 
 // One clean line: label left, value right-aligned on the same line (v0.5.9).
@@ -250,6 +307,53 @@ export default function App() {
     if (pinExists && locked && bioOn) tryBiometric().then((ok) => { if (ok) setLocked(false); });
   }, [pinExists, locked, bioOn]);
 
+  // v0.7.0 POS auto sync: fetch cloud summaries for the saved pair
+  // code and apply them through applyPosSummary. Runs on unlock
+  // (notice card) and manually from Settings (message there). The
+  // busy ref keeps unlock + manual sync from racing each other.
+  const posCloudBusyRef = useRef(false);
+  const syncPosCloud = useCallback(async (codeOverride?: string,
+      opts?: { notice?: boolean; force?: boolean }):
+      Promise<{ ok: boolean; message: string; changedDays: number }> => {
+    if (posCloudBusyRef.current)
+      return { ok: false, message: 'sync လုပ်နေပါတယ် — ခဏ စောင့်ပါ', changedDays: 0 };
+    const code = codeOverride ?? (await getPosCloudState()).code;
+    if (!code)
+      return { ok: false, message: 'ကုဒ် မထည့်ရသေးပါ', changedDays: 0 };
+    posCloudBusyRef.current = true;
+    try {
+      // force (manual Settings sync / code save) bypasses the
+      // lastPushAt stamp skip; unlock/poll/foreground stay unforced
+      // so an unchanged stamp costs one parent read, no daily fetch.
+      const r = await fetchPosCloudSummaries(code, { force: opts?.force });
+      if (!r.ok) {
+        await recordPosCloudResult(r.error).catch(() => undefined);
+        return { ok: false, message: r.error, changedDays: 0 };
+      }
+      const [ws, cs, allTxs] = await Promise.all(
+        [listWallets(), listCategories(), listTransactions()]);
+      let changedDays = 0;
+      for (const summary of r.summaries) {
+        if (await applyPosSummary(summary, ws, cs, allTxs)) changedDays++;
+      }
+      const message = changedDays > 0
+        ? `POS အကျဉ်းချုပ် ${changedDays} ရက် ဝင်ပြီ`
+        : 'အသစ် မရှိပါ — အကုန် ဝင်ပြီးသားပါ';
+      await recordPosCloudResult(message).catch(() => undefined);
+      if (changedDays > 0) {
+        await reload(); scheduleBridgeAutoExport(); scheduleNightlySummary();
+        if (opts?.notice) setPosNotice(changedDays);
+      }
+      return { ok: true, message, changedDays };
+    } catch {
+      const message = 'သိမ်းမရပါ — နောက်မှ ပြန် စမ်းပါ';
+      await recordPosCloudResult(message).catch(() => undefined);
+      return { ok: false, message, changedDays: 0 };
+    } finally {
+      posCloudBusyRef.current = false;
+    }
+  }, [reload]);
+
   // ညီ bridge auto-export once per app open, after unlock (never while locked).
   const bridgeOpenedRef = useRef(false);
   useEffect(() => {
@@ -272,43 +376,7 @@ export default function App() {
           const pos = parsePosDailyJson(f.text);
           if (pos.ok) {
             try {
-              const acts = planPosUpserts(pos.summary, allTxs);
-              for (const a of acts) {
-                if (a.action === 'skip') continue;
-                if (a.action === 'delete') {
-                  await softDeleteTransaction(a.txId);
-                  const t = allTxs.find((x) => x.id === a.txId);
-                  if (t) t.deletedAt = Date.now();
-                  continue;
-                }
-                if (a.action === 'update') {
-                  await updateTransactionAmount(a.txId, a.entry.amount);
-                  const t = allTxs.find((x) => x.id === a.txId);
-                  if (t) t.amount = a.entry.amount;
-                  continue;
-                }
-                const wallet = ws.find((w) => !w.archived &&
-                  w.name.toLowerCase() === a.entry.walletName.toLowerCase());
-                if (!wallet) throw new Error('wallet');
-                let cat = cs.find((c) => !c.archived && c.kind === a.entry.type &&
-                  c.name === a.entry.categoryName);
-                if (!cat) {
-                  const cid = await addCategory({ ownerId: DEFAULT_OWNER_ID,
-                    name: a.entry.categoryName, kind: a.entry.type, icon: null,
-                    color: null, budget: 0, archived: false, sort: cs.length,
-                    nonExpense: null });
-                  cat = { id: cid, ownerId: DEFAULT_OWNER_ID, name: a.entry.categoryName,
-                    kind: a.entry.type, icon: null, color: null, budget: 0,
-                    archived: false, sort: cs.length, createdAt: Date.now(),
-                    nonExpense: null };
-                  cs.push(cat);
-                }
-                const txId = await addTransaction(posEntryTx(a.entry,
-                  pos.summary.date, wallet.id, cat.id));
-                allTxs.push({ ...posEntryTx(a.entry, pos.summary.date,
-                  wallet.id, cat.id), id: txId, createdAt: Date.now(),
-                  updatedAt: Date.now(), deletedAt: null });
-              }
+              await applyPosSummary(pos.summary, ws, cs, allTxs);
               await deleteBridgeInboxFile(f.uri); posDays++;
             } catch { bad.push(f); }
             continue;
@@ -342,9 +410,33 @@ export default function App() {
           if (deleted) setNyiDeleted(deleted);
         }
         if (bad.length) setPending(bad);
+        // v0.7.0 POS auto sync on unlock, after the inbox pass so the
+        // two import routes never race the same sourceRef. No saved
+        // code = immediate no-op; failures stay silent here and show
+        // as the last-sync result in Settings.
+        await syncPosCloud(undefined, { notice: true }).catch(() => undefined);
       })().catch(() => undefined);
     }
-  }, [locked, setupDone]);
+  }, [locked, setupDone, reload, syncPosCloud]);
+
+  // v0.7.1: POS entry auto-sync — while Finance stays open and
+  // unlocked, re-check the cloud every 45s and on every return
+  // to foreground, so a sale/expense just entered in POS lands
+  // here without reopening the app. No pair code = syncPosCloud
+  // no-ops; unchanged days show no notice (changedDays gate), and an
+  // unchanged lastPushAt stamp skips the daily fetch entirely, so
+  // each poll bills one parent read until POS pushes again.
+  useEffect(() => {
+    if (locked || !setupDone) return;
+    const timer = setInterval(() => {
+      void syncPosCloud(undefined, { notice: true }).catch(() => undefined);
+    }, 45000);
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active')
+        void syncPosCloud(undefined, { notice: true }).catch(() => undefined);
+    });
+    return () => { clearInterval(timer); sub.remove(); };
+  }, [locked, setupDone, syncPosCloud]);
 
   async function submitPin() {
     if (!/^\d{4,6}$/.test(pinInput)) { setMsg('PIN ၄–၆ လုံး ရိုက်ပါ'); return; }
@@ -425,6 +517,7 @@ export default function App() {
       }} />}
       {tab === 'report' && <Report ctx={ctx} s={s} />}
       {tab === 'settings' && <Settings ctx={ctx} s={s} dark={dark} bioOn={bioOn}
+        syncPosCloud={syncPosCloud}
         setDark={async (d) => { setDark(d); await setMeta('theme', d ? 'dark' : 'light'); }}
         setBio={async (b) => { setBioOn(b); await setMeta('biometric', b ? '1' : '0'); }} />}
       </>)}
@@ -1171,9 +1264,11 @@ function Report({ ctx, s }: { ctx: Ctx; s: Styles }) {
   </ScrollView>);
 }
 
-function Settings({ ctx, s, dark, bioOn, setDark, setBio }:
+function Settings({ ctx, s, dark, bioOn, setDark, setBio, syncPosCloud }:
   { ctx: Ctx; s: Styles; dark: boolean; bioOn: boolean;
-    setDark: (d: boolean) => void; setBio: (b: boolean) => void }) {
+    setDark: (d: boolean) => void; setBio: (b: boolean) => void;
+    syncPosCloud: (code?: string, opts?: { force?: boolean }) =>
+      Promise<{ ok: boolean; message: string; changedDays: number }> }) {
   const { th, wallets, cats, txs, reload } = ctx;
   const [adjWallet, setAdjWallet] = useState<number | null>(null);
   const [adjText, setAdjText] = useState('');
@@ -1193,6 +1288,63 @@ function Settings({ ctx, s, dark, bioOn, setDark, setBio }:
   const [bridgeBusy, setBridgeBusy] = useState(false);
   const [nightlyOn, setNightlyOn] = useState(true);
   const [weeklyOn, setWeeklyOn] = useState(true);
+  const [posCodeInput, setPosCodeInput] = useState('');
+  const [posSavedCode, setPosSavedCode] = useState<string | null>(null);
+  const [posLastAt, setPosLastAt] = useState<number | null>(null);
+  const [posLastResult, setPosLastResult] = useState<string | null>(null);
+  const [posBusy, setPosBusy] = useState(false);
+  const [posMsg, setPosMsg] = useState('');
+  const refreshPosCloud = useCallback(async () => {
+    const st = await getPosCloudState();
+    setPosSavedCode(st.code); setPosLastAt(st.lastAt);
+    setPosLastResult(st.lastResult);
+  }, []);
+  useEffect(() => {
+    let live = true;
+    getPosCloudState().then((st) => {
+      if (!live) return;
+      setPosSavedCode(st.code); setPosLastAt(st.lastAt);
+      setPosLastResult(st.lastResult);
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, []);
+  async function doPosSaveAndSync() {
+    if (posBusy) return;
+    if (!isValidPairCode(posCodeInput)) {
+      setPosMsg('ကုဒ် ပုံစံ မှားနေပါတယ် — POS မှာ ပြတဲ့ အက္ခရာ ၂၀ လုံး အပြည့် ရိုက်ပါ');
+      return;
+    }
+    setPosBusy(true); setPosMsg('sync လုပ်နေပါတယ်…');
+    try {
+      await savePosPairCode(posCodeInput);
+      const r = await syncPosCloud(normalizePairCode(posCodeInput),
+        { force: true });
+      setPosMsg(r.message); setPosCodeInput('');
+      await refreshPosCloud();
+    } catch { setPosMsg('သိမ်းမရပါ — နောက်မှ ပြန် စမ်းပါ'); }
+    finally { setPosBusy(false); }
+  }
+  async function doPosSyncNow() {
+    if (posBusy) return;
+    setPosBusy(true); setPosMsg('sync လုပ်နေပါတယ်…');
+    try {
+      const r = await syncPosCloud(undefined, { force: true });
+      setPosMsg(r.message);
+      await refreshPosCloud();
+    } catch { setPosMsg('sync မရပါ — နောက်မှ ပြန် စမ်းပါ'); }
+    finally { setPosBusy(false); }
+  }
+  async function doPosDisconnect() {
+    if (posBusy) return;
+    Alert.alert('POS ချိတ်ဆက်မှု ဖြုတ်မလား',
+      'ကုဒ် ဖျက်ပါမယ် — ဝင်ပြီးသား ဆိုင်စာရင်းတွေ မပျက်ပါ၊ ' +
+      'နောက်ပိုင်း အလိုလို မဝင်တော့ပါ။',
+      [{ text: 'မဖြုတ်ပါ' }, { text: 'ဖြုတ်မည်', onPress: async () => {
+        await clearPosPairCode();
+        setPosCodeInput(''); setPosMsg('ချိတ်ဆက်မှု ဖြုတ်ပြီး');
+        await refreshPosCloud();
+      } }]);
+  }
   useEffect(() => { getMeta('nightly_on').then((v) => setNightlyOn(v !== '0')); }, []);
   useEffect(() => { getMeta('weekly_on').then((v) => setWeeklyOn(v !== '0')); }, []);
   useEffect(() => { getMeta('account_name').then((v) => { if (v) setName(v); }); }, []);
@@ -1494,6 +1646,52 @@ function Settings({ ctx, s, dark, bioOn, setDark, setBio }:
           sub="App ဖွင့်ချိန်နဲ့ စာရင်း ထည့်ပြီးချိန်"
           right={<Switch value={bridgeAuto} onValueChange={doBridgeAuto}
             trackColor={{ true: th.green }} />} />
+      </View>)}
+    </View>
+    <Text style={s.h}>POS auto sync</Text>
+    <View style={s.card}>
+      <Pressable style={s.setRow} onPress={() => toggle('possync')}>
+        <View style={[s.setIcon, { backgroundColor: th.green }]}>
+          <Text style={{ color: '#fff', fontWeight: '700' }}>POS</Text></View>
+        <View style={{ flex: 1 }}><Text style={s.rowText}>POS auto sync</Text>
+          <Text style={s.dim}>{posSavedCode
+            ? `ချိတ်ထားသည် · ${maskPairCode(posSavedCode)}`
+            : 'ကုဒ် မထည့်ရသေး'}</Text></View>
+        <Text style={s.dim}>›</Text>
+      </Pressable>
+      {open === 'possync' && (<View style={s.subPanel}>
+        <Text style={s.dim}>POS app မှာ ထုတ်တဲ့ ချိတ်ဆက် ကုဒ်ကို ဒီမှာ
+          တစ်ခါ ရိုက်ထားရင် Finance ဖွင့်တိုင်း ဆိုင် နေ့စဉ် အကျဉ်းချုပ်
+          အလိုလို ဝင်မယ် — ဖိုင် ပို့စရာ မလိုတော့ပါ။ ဆိုင်ငွေ သီးသန့်ပဲ
+          ဝင်မယ်၊ ကိုယ်ပိုင်/ကားငွေ မထိပါ။ တစ်ရက်တည်း ထပ်ဝင်ရင်
+          ပြင်ရုံပဲ၊ နှစ်ခါ မထပ်ပါ။</Text>
+        {posSavedCode ? (<>
+          <Text style={s.rowText}>သိမ်းထားတဲ့ ကုဒ်: {maskPairCode(posSavedCode)}</Text>
+          <Text style={s.dim}>{posLastAt
+            ? `နောက်ဆုံး sync: ${new Date(posLastAt).toLocaleString()}` +
+              (posLastResult ? ` · ${posLastResult}` : '')
+            : 'မ sync ရသေးပါ'}</Text>
+          <Pressable style={s.btn} onPress={doPosSyncNow} disabled={posBusy}>
+            <Text style={s.btnText}>{posBusy ? 'sync လုပ်နေပါတယ်…' : 'အခု sync လုပ်မည်'}</Text>
+          </Pressable>
+        </>) : null}
+        <TextInput style={s.input} value={posCodeInput}
+          onChangeText={(v) =>
+            setPosCodeInput(groupPairCode(normalizePairCode(v).slice(0, 20)))}
+          placeholder="XXXX-XXXX-XXXX-XXXX-XXXX"
+          placeholderTextColor={th.muted}
+          autoCapitalize="characters" autoCorrect={false} maxLength={24} />
+        <Pressable style={s.btn} onPress={doPosSaveAndSync} disabled={posBusy}>
+          <Text style={s.btnText}>{posSavedCode
+            ? 'ကုဒ် အသစ် သိမ်းပြီး sync လုပ်မည်'
+            : 'သိမ်းပြီး sync လုပ်မည်'}</Text>
+        </Pressable>
+        {posSavedCode ? (
+          <Pressable style={[s.btn, { backgroundColor: th.red }]}
+            onPress={doPosDisconnect} disabled={posBusy}>
+            <Text style={s.btnText}>ချိတ်ဆက်မှု ဖြုတ်မည်</Text>
+          </Pressable>) : null}
+        {!!posMsg && <Text style={s.rowText}>{posMsg}</Text>}
       </View>)}
     </View>
     <View style={s.card}>

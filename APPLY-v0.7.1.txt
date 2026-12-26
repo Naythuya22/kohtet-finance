@@ -1,0 +1,6 @@
+Finance v0.7.1 apply (POS auto sync)
+1. D:\kohtet-finance ထဲ zip ဖြည်ပြီး ရှိပြီးသား ဖိုင်တွေ အစားထိုးပါ (node_modules မပါ)။
+2. app.json မှာ version 0.7.1, versionCode 26 ဖြစ်တာ စစ်ပါ။ eas.json ရှိနေရင် ဖျက်ပါ။
+3. ပုံမှန် build/release လမ်းအတိုင်း လုပ်ပါ — commit + push main, tag v0.7.1 push, Actions အောင်ရင် ဖုန်း Finance Settings > Update နဲ့ သွင်းပါ။ uninstall လုံးဝ မလုပ်ပါနဲ့။
+4. POS web v1.1.12 deploy + Firestore rules v7 publish ပြီးမှ POS Settings မှာ Finance ချိတ်ကုဒ် ထုတ်ပါ။
+5. ကုဒ်ကို Finance ဆက်တင် > POS auto sync မှာ ရိုက်ပြီး သိမ်းပါ — ဆိုင် စာရင်း အလိုလို ဝင်လာမယ်။
