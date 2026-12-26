@@ -133,6 +133,12 @@ export async function softDeleteTransaction(id: number): Promise<void> {
   const db = await getDb();
   await db.runAsync('UPDATE transactions SET deleted_at=?,updated_at=? WHERE id=?', Date.now(), Date.now(), id);
 }
+/** v0.6.0 POS daily upsert: correct a POS-imported row in place. */
+export async function updateTransactionAmount(id: number, amount: number): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('UPDATE transactions SET amount=?,updated_at=? WHERE id=? AND source=?',
+    amount, Date.now(), id, 'pos');
+}
 export async function undoDeleteTransaction(id: number): Promise<void> {
   const db = await getDb();
   await db.runAsync('UPDATE transactions SET deleted_at=NULL,updated_at=? WHERE id=?', Date.now(), id);

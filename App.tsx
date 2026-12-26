@@ -15,7 +15,7 @@ import {
   getMeta, listCategories, listDebtPayments, listDebts, listRecurring, listSourceRefs,
   insertMonthSnapshots, listGoalContributions, listGoals, listMonthSnapshots, listTransactions, listWallets,
   setCategoryBudget, setCategoryNonExpense, setMeta, setRecurringActive,
-  softDeleteTransaction, topUpDebt, undoDeleteTransaction,
+  softDeleteTransaction, topUpDebt, undoDeleteTransaction, updateTransactionAmount,
 } from './src/data/db';
 import {
   budgetRows, buildCsv, compareCategories, dailyTotals, debtRemaining, debtTotals, dueRecurring, goalProgress,
@@ -45,6 +45,7 @@ import {
   type InboxFile,
 } from './src/services/bridge';
 import { inboxSourceRef, parseDeleteJson, parseInboxJson, resolveDeleteRequest, resolveInboxEntry } from './src/domain/inbox';
+import { parsePosDailyJson, planPosUpserts, posEntryTx } from './src/domain/posDaily';
 import { checkForUpdate } from './src/services/updater';
 import { cancelNightlySummary, checkBudgetAlerts, scheduleNightlySummary } from './src/services/nightly';
 import { downloadAndInstall } from './src/services/updateDownload';
@@ -177,6 +178,7 @@ export default function App() {
   const [pendingBusy, setPendingBusy] = useState(false);
   const [nyiNotice, setNyiNotice] = useState(0);
   const [nyiDeleted, setNyiDeleted] = useState(0);
+  const [posNotice, setPosNotice] = useState(0);
   const th = dark ? DARK : LIGHT;
   const s = useMemo(() => makeStyles(th), [th]);
 
@@ -262,8 +264,55 @@ export default function App() {
         const [files, refs, ws, cs, allTxs] = await Promise.all([readBridgeInbox(),
           listSourceRefs(), listWallets(), listCategories(), listTransactions()]);
         const bad: InboxFile[] = [];
-        let accepted = 0; let deleted = 0;
+        let accepted = 0; let deleted = 0; let posDays = 0;
         for (const f of files) {
+          // v0.6.0 POS daily summary: auto-import, upsert by sourceRef
+          // (re-export corrects in place, never duplicates). Shop unit
+          // only; personal/car rows are never matched or touched.
+          const pos = parsePosDailyJson(f.text);
+          if (pos.ok) {
+            try {
+              const acts = planPosUpserts(pos.summary, allTxs);
+              for (const a of acts) {
+                if (a.action === 'skip') continue;
+                if (a.action === 'delete') {
+                  await softDeleteTransaction(a.txId);
+                  const t = allTxs.find((x) => x.id === a.txId);
+                  if (t) t.deletedAt = Date.now();
+                  continue;
+                }
+                if (a.action === 'update') {
+                  await updateTransactionAmount(a.txId, a.entry.amount);
+                  const t = allTxs.find((x) => x.id === a.txId);
+                  if (t) t.amount = a.entry.amount;
+                  continue;
+                }
+                const wallet = ws.find((w) => !w.archived &&
+                  w.name.toLowerCase() === a.entry.walletName.toLowerCase());
+                if (!wallet) throw new Error('wallet');
+                let cat = cs.find((c) => !c.archived && c.kind === a.entry.type &&
+                  c.name === a.entry.categoryName);
+                if (!cat) {
+                  const cid = await addCategory({ ownerId: DEFAULT_OWNER_ID,
+                    name: a.entry.categoryName, kind: a.entry.type, icon: null,
+                    color: null, budget: 0, archived: false, sort: cs.length,
+                    nonExpense: null });
+                  cat = { id: cid, ownerId: DEFAULT_OWNER_ID, name: a.entry.categoryName,
+                    kind: a.entry.type, icon: null, color: null, budget: 0,
+                    archived: false, sort: cs.length, createdAt: Date.now(),
+                    nonExpense: null };
+                  cs.push(cat);
+                }
+                const txId = await addTransaction(posEntryTx(a.entry,
+                  pos.summary.date, wallet.id, cat.id));
+                allTxs.push({ ...posEntryTx(a.entry, pos.summary.date,
+                  wallet.id, cat.id), id: txId, createdAt: Date.now(),
+                  updatedAt: Date.now(), deletedAt: null });
+              }
+              await deleteBridgeInboxFile(f.uri); posDays++;
+            } catch { bad.push(f); }
+            continue;
+          }
           // v0.4.4 delete request: only ညီ's own entry (signature+amount).
           const del = parseDeleteJson(f.text);
           if (del.ok) {
@@ -286,8 +335,9 @@ export default function App() {
             accepted++;
           } else bad.push(f);
         }
-        if (accepted || deleted) {
+        if (accepted || deleted || posDays) {
           await reload(); scheduleBridgeAutoExport(); scheduleNightlySummary();
+          if (posDays) setPosNotice(posDays);
           if (accepted) setNyiNotice(accepted);
           if (deleted) setNyiDeleted(deleted);
         }
@@ -426,6 +476,17 @@ export default function App() {
           <Text style={s.btnText}>ရပြီ</Text></Pressable>
         <Pressable style={[s.btn, { flex: 1 }]}
           onPress={() => { setNyiNotice(0); setOverlay(null); setTab('list'); }}>
+          <Text style={s.btnText}>စာရင်း ကြည့်မည်</Text></Pressable>
+      </View>
+    </View></View>)}
+    {posNotice > 0 && (<View style={s.pendingWrap}><View style={s.card}>
+      <Text style={s.rowText}>POS နေ့စဉ် အကျဉ်းချုပ် {posNotice} ရက် Finance ထဲ ဝင်ပြီ —
+        ဆိုင်ငွေ သီးသန့်၊ ထပ်ပို့ရင် ပြင်ရုံပဲ နှစ်ခါ မထပ်ဘူး</Text>
+      <View style={s.row3}>
+        <Pressable style={[s.btn, { flex: 1 }]} onPress={() => setPosNotice(0)}>
+          <Text style={s.btnText}>ရပြီ</Text></Pressable>
+        <Pressable style={[s.btn, { flex: 1 }]}
+          onPress={() => { setPosNotice(0); setOverlay(null); setTab('list'); }}>
           <Text style={s.btnText}>စာရင်း ကြည့်မည်</Text></Pressable>
       </View>
     </View></View>)}

@@ -1,0 +1,6 @@
+Finance v0.6.0 apply
+1. D:\kohtet-finance ထဲ zip ဖြည်ပြီး ရှိပြီးသား ဖိုင်တွေ အစားထိုးပါ (node_modules မပါ)။
+2. ပုံမှန် build/release လမ်းအတိုင်း APK ထုတ်ပြီး ဖုန်းမှာ update သွင်းပါ — uninstall လုံးဝ မလုပ်ပါနဲ့။
+3. POS web v1.1.8 deploy ပြီးရင် POS Reports မှာ တစ်ရက် ရွေးပြီး 💰 Finance ပို့ရန် နှိပ်ပါ။
+4. ရတဲ့ pos-daily-YYYY-MM-DD.json ကို ဖုန်း Download/inbox ဖိုဒါထဲ ထည့်ပါ။
+5. Finance ဖွင့်ပြီး PIN ဖွင့်တာနဲ့ အလိုအလျောက် ဝင်ပြီး အသိပေးချက် ပေါ်မယ်။
