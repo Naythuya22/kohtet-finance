@@ -10,11 +10,17 @@ import { DEFAULT_OWNER_ID } from './types';
  *
  * Cash basis, so nothing double-counts:
  * - received money only: cash / KBZPay / WavePay sales + credit
- *   repaid that day (creditPaid). Credit TAKEN is a receivable, not
- *   income yet — it enters when repaid (Stage 3 shows balances).
- * - POS expenses that day -> one shop expense entry. Cash purchases
- *   are NOT POS expenses (v1.0.99), so stock buying never lands here
- *   as spending.
+ *   repaid that day (creditPaid) + loans taken that day (loanTaken,
+ *   POS v1.1.17+). Credit TAKEN is a receivable, not income yet —
+ *   it enters when repaid (Stage 3 shows balances).
+ * - money out that day, split three ways (v0.8.0): cash expenses,
+ *   payables repaid (payablePaid — loan repayments already inside,
+ *   never add loanPaid again), and cash purchases
+ *   (cashPurchaseTotal). expenseTotal is NOT used directly: since
+ *   POS v1.1.34 it also holds credit expenses, which are payables,
+ *   not cash out. Cash expense = moneyOut - payablePaid -
+ *   cashPurchaseTotal. Old payloads without the v1.1.17 fields fall
+ *   back to expenseTotal as the cash expense, as before.
  *
  * Idempotency: sourceRef = pos:<shopKey>:<date>:<part>. Re-importing
  * the same day updates the amount in place (or soft-deletes when the
@@ -26,6 +32,10 @@ export interface PosDailySummary {
   cash: number; kbzpay: number; wavepay: number;
   creditTaken: number; creditPaid: number; expense: number;
   grossTotal: number; salesCount: number;
+  /** POS v1.1.17+ fields; 0 when an old payload omits them. */
+  payablePaid: number; cashPurchaseTotal: number; loanTaken: number;
+  /** Total cash out that day; null on old payloads (pre-v1.1.17). */
+  moneyOut: number | null;
 }
 export type PosDailyParse =
   | { ok: true; summary: PosDailySummary }
@@ -59,13 +69,24 @@ export function parsePosDailyJson(text: string): PosDailyParse {
   const creditTaken = amount(r.creditTaken); const creditPaid = amount(r.creditPaid);
   const expense = amount(r.expenseTotal); const grossTotal = amount(r.grossTotal);
   const salesCount = amount(r.salesCount);
+  // v1.1.17+ fields: absent on old payloads (default 0 / null), but
+  // when present they must be valid amounts like the rest.
+  const opt = (v: unknown) => v === undefined ? 0 : amount(v);
+  const payablePaid = opt(r.payablePaid);
+  const cashPurchaseTotal = opt(r.cashPurchaseTotal);
+  const loanTaken = opt(r.loanTaken);
+  const moneyOut = r.moneyOut === undefined ? null : amount(r.moneyOut);
   if ([cash, kbzpay, wavepay, creditTaken, creditPaid, expense,
-       grossTotal, salesCount].some((v) => v === null))
+       grossTotal, salesCount, payablePaid, cashPurchaseTotal,
+       loanTaken].some((v) => v === null) ||
+      (r.moneyOut !== undefined && moneyOut === null))
     return { ok: false, error: 'ပမာဏ မှားနေပါတယ်' };
   return { ok: true, summary: { shopKey, shopName, date,
     cash: cash!, kbzpay: kbzpay!, wavepay: wavepay!,
     creditTaken: creditTaken!, creditPaid: creditPaid!,
-    expense: expense!, grossTotal: grossTotal!, salesCount: salesCount! } };
+    expense: expense!, grossTotal: grossTotal!, salesCount: salesCount!,
+    payablePaid: payablePaid!, cashPurchaseTotal: cashPurchaseTotal!,
+    loanTaken: loanTaken!, moneyOut } };
 }
 
 export interface PosPlannedEntry {
@@ -78,6 +99,11 @@ export interface PosPlannedEntry {
 export function planPosDailyEntries(s: PosDailySummary): PosPlannedEntry[] {
   const base = `pos:${s.shopKey}:${s.date}`;
   const note = `POS ${s.shopName} ${s.date}`;
+  // Cash part of expenses only. expenseTotal also holds credit
+  // expenses (payables, not cash out yet), so derive from moneyOut.
+  // Old payloads have no moneyOut: expenseTotal was all cash then.
+  const cashExpense = s.moneyOut === null ? s.expense
+    : Math.max(0, s.moneyOut - s.payablePaid - s.cashPurchaseTotal);
   return [
     { sourceRef: `${base}:income:cash`, type: 'income', amount: s.cash,
       walletName: 'ငွေသား', categoryName: 'ဆိုင်ဝင်ငွေ', note: `${note} · ငွေသား အရောင်း` },
@@ -87,8 +113,16 @@ export function planPosDailyEntries(s: PosDailySummary): PosPlannedEntry[] {
       walletName: 'Wave', categoryName: 'ဆိုင်ဝင်ငွေ', note: `${note} · WavePay အရောင်း` },
     { sourceRef: `${base}:income:credit-paid`, type: 'income', amount: s.creditPaid,
       walletName: 'ငွေသား', categoryName: 'ဆိုင်ဝင်ငွေ', note: `${note} · အကြွေး ပေးချေ ရငွေ` },
-    { sourceRef: `${base}:expense`, type: 'expense', amount: s.expense,
+    { sourceRef: `${base}:income:loan-taken`, type: 'income', amount: s.loanTaken,
+      walletName: 'ငွေသား', categoryName: 'ဆိုင်ဝင်ငွေ', note: `${note} · ချေးငွေ ယူ` },
+    { sourceRef: `${base}:expense`, type: 'expense', amount: cashExpense,
       walletName: 'ငွေသား', categoryName: 'ဆိုင်ထွက်ငွေ', note: `${note} · ဆိုင် အသုံးစရိတ်` },
+    { sourceRef: `${base}:expense:payable-paid`, type: 'expense',
+      amount: s.payablePaid, walletName: 'ငွေသား',
+      categoryName: 'ဆိုင်ထွက်ငွေ', note: `${note} · ပေးစရာ ဆပ်` },
+    { sourceRef: `${base}:expense:cash-purchase`, type: 'expense',
+      amount: s.cashPurchaseTotal, walletName: 'ငွေသား',
+      categoryName: 'ဆိုင်ထွက်ငွေ', note: `${note} · အဝယ် ငွေသား` },
   ];
 }
 

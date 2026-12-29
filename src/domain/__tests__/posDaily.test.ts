@@ -21,6 +21,19 @@ describe('parsePosDailyJson', () => {
     expect(r.ok).toBe(true);
     if (r.ok) { expect(r.summary.cash).toBe(80000); expect(r.summary.expense).toBe(20000); }
   });
+  it('old payload without v1.1.17 fields defaults them to 0/null', () => {
+    const r = parsePosDailyJson(payload());
+    if (!r.ok) throw new Error('parse');
+    expect(r.summary.payablePaid).toBe(0);
+    expect(r.summary.cashPurchaseTotal).toBe(0);
+    expect(r.summary.loanTaken).toBe(0);
+    expect(r.summary.moneyOut).toBeNull();
+  });
+  it('rejects invalid v1.1.17 fields when present', () => {
+    expect(parsePosDailyJson(payload({ payablePaid: -1 })).ok).toBe(false);
+    expect(parsePosDailyJson(payload({ moneyOut: 1.5 })).ok).toBe(false);
+    expect(parsePosDailyJson(payload({ loanTaken: 'x' })).ok).toBe(false);
+  });
   it('rejects other kinds, bad dates, negative and fractional amounts', () => {
     expect(parsePosDailyJson(payload({ kind: 'nyi-entry' })).ok).toBe(false);
     expect(parsePosDailyJson(payload({ date: '2026-02-30' })).ok).toBe(false);
@@ -45,6 +58,42 @@ describe('planPosDailyEntries — cash basis, no double count', () => {
   });
 });
 
+describe('planPosDailyEntries — v1.1.17 money-out split (v0.8.0)', () => {
+  // expenseTotal 20k = 12k cash expense + 8k credit expense (payable).
+  // moneyOut = 12k cash expense + 50k payable repaid + 30k cash purchase.
+  const full = () => {
+    const r = parsePosDailyJson(payload({
+      expenseTotal: 20000, payablePaid: 50000, loanPaid: 20000,
+      cashPurchaseTotal: 30000, loanTaken: 100000, moneyOut: 92000 }));
+    if (!r.ok) throw new Error('parse');
+    return planPosDailyEntries(r.summary);
+  };
+  it('splits cash expense / payable repaid / cash purchase, no double count', () => {
+    const entries = full();
+    const byRef = (part: string) =>
+      entries.find((e) => e.sourceRef.endsWith(part))?.amount;
+    expect(byRef(':expense')).toBe(12000);
+    expect(byRef(':expense:payable-paid')).toBe(50000);
+    expect(byRef(':expense:cash-purchase')).toBe(30000);
+    const out = entries.filter((e) => e.type === 'expense')
+      .reduce((a, e) => a + e.amount, 0);
+    expect(out).toBe(92000); // = moneyOut; loanPaid not added again
+  });
+  it('books loan taken as income', () => {
+    const entries = full();
+    expect(entries.find((e) => e.sourceRef.endsWith(':income:loan-taken'))
+      ?.amount).toBe(100000);
+  });
+  it('clamps cash expense at 0 when parts exceed moneyOut', () => {
+    const r = parsePosDailyJson(payload({
+      expenseTotal: 0, payablePaid: 50000, cashPurchaseTotal: 30000,
+      moneyOut: 70000 }));
+    if (!r.ok) throw new Error('parse');
+    expect(planPosDailyEntries(r.summary)
+      .find((e) => e.sourceRef.endsWith(':expense'))?.amount).toBe(0);
+  });
+});
+
 describe('planPosUpserts — re-import never duplicates', () => {
   const summary = () => {
     const r = parsePosDailyJson(payload());
@@ -56,8 +105,9 @@ describe('planPosUpserts — re-import never duplicates', () => {
     expect(acts.filter((a) => a.action === 'add')).toHaveLength(5);
   });
   it('same file again: everything skips', () => {
-    const existing = planPosDailyEntries(summary()).map((e, i) =>
-      tx({ id: i + 1, amount: e.amount, type: e.type, sourceRef: e.sourceRef }));
+    const existing = planPosDailyEntries(summary())
+      .filter((e) => e.amount > 0).map((e, i) =>
+        tx({ id: i + 1, amount: e.amount, type: e.type, sourceRef: e.sourceRef }));
     expect(planPosUpserts(summary(), existing)
       .every((a) => a.action === 'skip')).toBe(true);
   });

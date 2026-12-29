@@ -1,0 +1,6 @@
+Finance v0.8.0 apply (POS ထွက်ငွေ ပြင်)
+1. D:\kohtet-finance ထဲ zip ဖြည်ပြီး ရှိပြီးသား ဖိုင်တွေ အစားထိုးပါ (node_modules မပါ)။
+2. app.json မှာ version 0.8.0, versionCode 27 ဖြစ်တာ စစ်ပါ။ eas.json ရှိနေရင် ဖျက်ပါ။
+3. commit + push main, tag v0.8.0 push — GitHub Actions က APK ဆောက်မယ်။
+4. Actions အောင်ရင် ဖုန်း Finance Settings > Update နဲ့ သွင်းပါ။ uninstall လုံးဝ မလုပ်ပါနဲ့။
+5. Finance ပြန်ဖွင့်ပြီး sync ဝင်တာ စောင့်ပါ — ဒီနေ့ ကုန်ကျစရိတ်မှာ အကြွေး ဆပ်ငွေ ပေါ်လာရမယ်။
